@@ -109,7 +109,7 @@ def is_fast_path_task(prompt: str, skill_res: Any) -> bool:
 def is_fact_retrieval_planning_needed(
     prompt: str,
     skill_res: Any,
-    has_web_search_permission: bool,
+    has_web_search_permission: bool = True,
     session_files: Optional[List[str]] = None,
     search_context: str = "",
 ) -> bool:
@@ -131,6 +131,13 @@ def is_fact_retrieval_planning_needed(
     if getattr(skill_res, "is_guide_intent", False):
         return False
 
+    admission = getattr(skill_res, "admission", None) or {}
+    from .skill_router import is_text_only_request
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
+    if is_conv_mode and not is_search:
+        return False
+
     p = (prompt or "").lower().strip()
     if not p:
         return False
@@ -139,20 +146,24 @@ def is_fact_retrieval_planning_needed(
     if any(loc in p for loc in ["工作区", "当前目录", "本地文件", "已上传", "沙箱目录"]):
         return False
 
+    # 载荷隔离：剥离待处理正文（如 【...】、代码块 ```...```），仅基于用户真实指令动作判定事实检索需求
+    instruction_only = re.sub(r'【[^】]*】', ' ', p)
+    instruction_only = re.sub(r'```[\s\S]*?```', ' ', instruction_only)
+    eval_p = instruction_only.strip() or p
+
     temporal_or_dynamic_cues = [
-        "今天", "今日", "最新", "近期", "最近", "实时", "当前", "今年", "本周", "本月",
-        "动态", "赛程", "赛事", "比赛", "热点", "热搜", "行情", "资讯", "新闻", "发布",
-        "价格", "汇率", "票房", "排名", "名单", "日程", "开幕", "闭幕", "上映"
+        "今天", "今日", "最新", "近期", "最近", "实时", "今年", "本周", "本月",
+        "动态", "赛程", "赛事", "比赛", "热点", "热搜", "行情", "资讯", "新闻",
+        "汇率", "票房", "开幕", "闭幕", "上映"
     ]
     query_action_cues = [
         "查一下", "搜索", "查下", "搜一下", "了解一下", "有哪些最新", "现在", "目前", "什么时候"
     ]
 
-    has_temporal = any(cue in p for cue in temporal_or_dynamic_cues) or bool(re.search(r'\b20\d\d\b|\d{4}年', p))
-    has_action = any(cue in p for cue in query_action_cues)
-    is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
+    has_temporal = any(cue in eval_p for cue in temporal_or_dynamic_cues)
+    has_action = any(cue in eval_p for cue in query_action_cues)
 
-    return bool(has_temporal or has_action or is_search)
+    return bool(is_search or (has_temporal and has_action) or (has_action and any(k in eval_p for k in ["最新", "实时"])))
 
 
 def should_run_planning_phase(
@@ -174,6 +185,13 @@ def should_run_planning_phase(
             or fixed_pptx_translation(prompt, session_files, getattr(skill_res, 'deliverables', None))):
         return False, bool(getattr(skill_res, 'requires_execution', False))
     if not getattr(policy, "thinking", False):
+        return False, False
+
+    admission = getattr(skill_res, "admission", None) or {}
+    from .skill_router import is_text_only_request
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
+    if is_conv_mode and not is_search:
         return False, False
 
     is_deliverable_task = bool(
@@ -436,7 +454,7 @@ def run_planning_phase(
         planning_instruction = (
             "【事实调研与规划阶段任务】：请针对用户的咨询与事实调研需求进行深入思考与信息搜集规划。\n"
             "1. 明确用户问题中的关键要素（时效性、实体、具体诉求）。\n"
-            "2. 若涉及当前日期、最新赛程、实时热点、外部技术组件或动态事实，你必须主动调用 `web_search` 与 `fetch_page` 检索第一手客观事实与实时数据（严禁在未尝试搜索前直接断言无法获取实时数据）。\n"
+            "2. 仅当用户明确要求获取未知外部事实、实时动态或上下文缺失关键客观依据时，按需调用 `web_search` 与 `fetch_page` 检索一手依据。若已有上下文已充分自包含，严禁发起无谓的网络检索。\n"
             "3. 梳理检索到的事实要点，提炼核心结论与结构化回复大纲（本阶段纯信息梳理，无需落盘任何物理文件）。\n"
             "4. 本阶段完成事实检索与规划后，系统将切换至最终回答呈现阶段。"
         )

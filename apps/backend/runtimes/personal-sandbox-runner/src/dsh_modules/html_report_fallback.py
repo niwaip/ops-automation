@@ -243,6 +243,8 @@ def materialize_requested_html(
     turn_start_time: Optional[float] = None,
     is_design_intent: bool = False,
     is_ppt_intent: bool = False,
+    is_generate_intent: bool = False,
+    output_mode: Optional[str] = None,
 ) -> Tuple[Optional[str], bool]:
     """
     Materializes a requested HTML deliverable when the model produced rich structured report content
@@ -280,11 +282,29 @@ def materialize_requested_html(
     names_non_web_format = bool(
         re.search(r'(?:pptx?|slides?|幻灯片|演示文稿|pdf|docx?|word|xlsx?|excel)', user_cmd, re.I)
     )
-    html_cues = ["html", "单页", "页面", "网页", "原型", "demo", "大屏", "看板"]
-    has_cue = (not names_non_web_format) and (
-        is_design_intent
-        or any(cue in user_cmd for cue in html_cues)
-        or ("报告" in user_cmd and any(cue in user_cmd for cue in ["单页", "一页", "html", "网页"]))
+    from .intent_contract import is_inquiry_or_consultation, has_positive_generate_action
+    is_inquiry = is_inquiry_or_consultation(user_cmd)
+    has_pos_gen = has_positive_generate_action(user_cmd) or is_generate_intent
+
+    has_structured_web_delivery = bool(
+        re.search(
+            r'(?:做|制作|生成|创建|开发|写|设计|构建|导出|产出|编译)[^，。\n]{0,8}(?:html|网页|单页|看板|大屏|页面|图表|原型|demo|小游戏|应用|spa|五子棋)',
+            user_cmd
+        )
+        or re.search(r'\.(?:html|htm)\b', user_cmd)
+        or re.search(r'(?:单页|一页)\s*(?:报告|报表|report)', user_cmd)
+        or re.search(r'(?:五子棋|贪吃蛇|计算器|游戏|小游戏)\s*(?:网页|demo|原型|html)', user_cmd)
+    )
+
+    has_cue = (
+        (not names_non_web_format)
+        and (not is_inquiry or has_pos_gen)
+        and (output_mode != 'conversation' or has_pos_gen or has_structured_web_delivery)
+        and (
+            is_ppt_intent
+            or (is_design_intent and (has_pos_gen or has_structured_web_delivery))
+            or has_structured_web_delivery
+        )
     )
     claims_html = (not names_non_web_format) and (
         bool(re.search(r'(?:/workspace/|workspace/|`)([a-zA-Z0-9_\-]+\.html)', final_text or "", re.I)) or ("单页 html" in text_lower)

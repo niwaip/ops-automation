@@ -15,26 +15,145 @@ interface MermaidBlockProps {
   isStreaming?: boolean;
 }
 
-let isMermaidInitialized = false;
+/**
+ * 监听暗黑模式状态 Hook：适配 AntdProvider 的 data-theme="dark"、类名以及系统偏好
+ */
+export const useIsDarkMode = (): boolean => {
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    const themeAttr = document.documentElement.getAttribute('data-theme');
+    if (themeAttr === 'dark') return true;
+    if (themeAttr === 'light') return false;
+    if (document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')) {
+      return true;
+    }
+    return Boolean(
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    );
+  });
 
-const initMermaidOnce = () => {
-  if (typeof window === 'undefined' || isMermaidInitialized) return;
-  try {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'loose',
-      theme: 'default',
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-      flowchart: {
-        htmlLabels: true,
-        curve: 'linear',
-      },
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+
+    const checkDarkMode = () => {
+      const themeAttr = document.documentElement.getAttribute('data-theme');
+      if (themeAttr === 'dark') {
+        setIsDark(true);
+      } else if (themeAttr === 'light') {
+        setIsDark(false);
+      } else if (
+        document.documentElement.classList.contains('dark') ||
+        document.body.classList.contains('dark')
+      ) {
+        setIsDark(true);
+      } else if (typeof window !== 'undefined' && window.matchMedia) {
+        setIsDark(window.matchMedia('(prefers-color-scheme: dark)').matches);
+      } else {
+        setIsDark(false);
+      }
+    };
+
+    checkDarkMode();
+
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (
+          mutation.type === 'attributes' &&
+          (mutation.attributeName === 'data-theme' || mutation.attributeName === 'class')
+        ) {
+          checkDarkMode();
+          break;
+        }
+      }
     });
-    isMermaidInitialized = true;
-  } catch (err) {
-    console.error('Failed to initialize mermaid:', err);
-  }
+
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+
+    let mediaQuery: MediaQueryList | null = null;
+    const handleMediaChange = () => {
+      if (!document.documentElement.getAttribute('data-theme')) {
+        checkDarkMode();
+      }
+    };
+
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      if (mediaQuery.addEventListener) {
+        mediaQuery.addEventListener('change', handleMediaChange);
+      } else if ('addListener' in mediaQuery) {
+        (mediaQuery as any).addListener(handleMediaChange);
+      }
+    }
+
+    return () => {
+      observer.disconnect();
+      if (mediaQuery) {
+        if (mediaQuery.removeEventListener) {
+          mediaQuery.removeEventListener('change', handleMediaChange);
+        } else if ('removeListener' in mediaQuery) {
+          (mediaQuery as any).removeListener(handleMediaChange);
+        }
+      }
+    };
+  }, []);
+
+  return isDark;
 };
+
+/**
+ * 根据浅色/暗黑模式动态构造 Mermaid 配置项与调色板
+ */
+export const getMermaidThemeConfig = (isDark: boolean) => ({
+  startOnLoad: false,
+  securityLevel: 'loose' as const,
+  theme: isDark ? ('dark' as const) : ('default' as const),
+  fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+  themeVariables: isDark
+    ? {
+        darkMode: true,
+        background: '#0f172a',
+        mainBkg: '#1e293b',
+        primaryColor: '#312e81',
+        primaryTextColor: '#f8fafc',
+        primaryBorderColor: '#6366f1',
+        lineColor: '#94a3b8',
+        secondaryColor: '#1e293b',
+        tertiaryColor: '#0f172a',
+        nodeTextColor: '#f8fafc',
+        edgeLabelBackground: '#1e293b',
+        clusterBkg: '#1e293b',
+        clusterBorder: '#475569',
+        defaultLinkColor: '#94a3b8',
+        titleColor: '#f8fafc',
+      }
+    : {
+        darkMode: false,
+        background: '#ffffff',
+        mainBkg: '#f8fafc',
+        primaryColor: '#e0e7ff',
+        primaryTextColor: '#1e293b',
+        primaryBorderColor: '#6366f1',
+        lineColor: '#64748b',
+        secondaryColor: '#f1f5f9',
+        tertiaryColor: '#ffffff',
+        nodeTextColor: '#1e293b',
+        edgeLabelBackground: '#ffffff',
+        clusterBkg: '#f8fafc',
+        clusterBorder: '#cbd5e1',
+        defaultLinkColor: '#64748b',
+        titleColor: '#1e293b',
+      },
+  flowchart: {
+    htmlLabels: true,
+    curve: 'linear' as const,
+    useMaxWidth: true,
+  },
+});
 
 /**
  * 自动纠正常见 Mermaid 容错语法（如未加引号的包含括号/特殊字符的节点标签）
@@ -66,14 +185,11 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [isFullscreenModal, setIsFullscreenModal] = useState<boolean>(false);
 
+  const isDark = useIsDarkMode();
   const containerRef = useRef<HTMLDivElement>(null);
   const uniqueIdRef = useRef<string>(`mermaid-${Math.random().toString(36).slice(2, 9)}`);
 
   const sanitizedCode = React.useMemo(() => sanitizeMermaidCode(code), [code]);
-
-  useEffect(() => {
-    initMermaidOnce();
-  }, []);
 
   useEffect(() => {
     // 流式输出中若语法未闭合，暂不强行渲染以防语法报错闪烁
@@ -88,10 +204,13 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
     }
 
     let isSubscribed = true;
-    const renderId = `${uniqueIdRef.current}-${Date.now()}`;
+    const renderId = `${uniqueIdRef.current}-${isDark ? 'dark' : 'light'}-${Date.now()}`;
 
     const renderDiagram = async () => {
       try {
+        if (typeof window !== 'undefined') {
+          mermaid.initialize(getMermaidThemeConfig(isDark));
+        }
         const { svg } = await mermaid.render(renderId, sanitizedCode);
         if (isSubscribed) {
           setSvgContent(svg);
@@ -117,7 +236,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
     return () => {
       isSubscribed = false;
     };
-  }, [sanitizedCode, isStreaming]);
+  }, [sanitizedCode, isStreaming, isDark]);
 
   const handleCopyCode = useCallback(() => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -144,6 +263,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
   return (
     <div
       className={['mermaid-block-container', className].filter(Boolean).join(' ')}
+      data-is-dark={isDark ? 'true' : 'false'}
       style={{
         margin: '16px 0',
         borderRadius: '10px',
@@ -153,6 +273,45 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
         overflow: 'hidden',
       }}
     >
+      {/* 暗黑与浅色模式高对比度样式补丁，消除外部富文本继承和 mermaid 样式白底白字冲突 */}
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
+        .mermaid-block-container[data-is-dark="true"] .node rect,
+        .mermaid-block-container[data-is-dark="true"] .node circle,
+        .mermaid-block-container[data-is-dark="true"] .node polygon {
+          fill: #1e293b !important;
+          stroke: #818cf8 !important;
+        }
+        .mermaid-block-container[data-is-dark="true"] .node .label,
+        .mermaid-block-container[data-is-dark="true"] .nodeLabel,
+        .mermaid-block-container[data-is-dark="true"] .label text,
+        .mermaid-block-container[data-is-dark="true"] svg text {
+          color: #f8fafc !important;
+          fill: #f8fafc !important;
+        }
+        .mermaid-block-container[data-is-dark="true"] .edgeLabel {
+          background-color: #1e293b !important;
+          color: #cbd5e1 !important;
+        }
+        .mermaid-block-container[data-is-dark="true"] .edgePath .path {
+          stroke: #94a3b8 !important;
+        }
+        .mermaid-block-container[data-is-dark="true"] marker path {
+          fill: #94a3b8 !important;
+          stroke: #94a3b8 !important;
+        }
+        .mermaid-block-container[data-is-dark="false"] .node .label,
+        .mermaid-block-container[data-is-dark="false"] .nodeLabel,
+        .mermaid-block-container[data-is-dark="false"] .label text,
+        .mermaid-block-container[data-is-dark="false"] svg text {
+          color: #0f172a !important;
+          fill: #0f172a !important;
+        }
+      `,
+        }}
+      />
+
       {/* 顶部工具栏 */}
       <div
         style={{
@@ -235,7 +394,8 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
               justifyContent: 'center',
               alignItems: 'center',
               overflowX: 'auto',
-              background: '#ffffff',
+              background: isDark ? 'var(--bg-card-secondary, #0f172a)' : 'var(--bg-card, #ffffff)',
+              transition: 'background-color 0.2s ease',
             }}
           >
             {svgContent ? (
@@ -286,7 +446,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = React.memo(function Mer
             display: 'flex',
             justifyContent: 'center',
             alignItems: 'center',
-            background: '#ffffff',
+            background: isDark ? '#0f172a' : '#ffffff',
           },
         }}
         title={

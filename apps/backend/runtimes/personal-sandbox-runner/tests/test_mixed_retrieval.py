@@ -40,6 +40,7 @@ class MixedRetrievalTests(unittest.TestCase):
             ('Do not search the web, how to deploy Higress', False, False, 'user_local_only'),
             ('AI网关是什么意思', True, False, 'on_demand'),
             ('Docker是什么', True, False, 'on_demand'),
+            ('pi agent可以用命令行执行会话吗？', True, True, 'public_technical'),
         ]
         for prompt, allowed, prefetch, reason in cases:
             with self.subTest(prompt=prompt):
@@ -146,6 +147,23 @@ class MixedRetrievalTests(unittest.TestCase):
             self.assertFalse(feedback)
             self.assertEqual(answer, COMMAND)
 
+    def test_safe_sys_commands_and_piped_scripts_are_supported(self):
+        review = DeploymentEvidenceReview('如何部署 trivy', WEB_TOOLS)
+        text = (
+            '```bash\n'
+            'curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin\n'
+            'trivy --version\n'
+            'docker run --rm hello-world\n'
+            '```'
+        )
+        source = ToolResult.success(
+            'Install Trivy via official script: https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh',
+            provenance={'tool': 'fetch_page'}
+        )
+        feedback, answer = review.review(text, [source], can_retry=True, telemetry=Mock())
+        self.assertFalse(feedback)
+        self.assertEqual(answer, text)
+
     def test_no_network_does_not_trigger_deployment_repair(self):
         review = DeploymentEvidenceReview('不要联网，AI网关如何部署', [])
         self.assertEqual(review.review(COMMAND, [], can_retry=True, telemetry=Mock()), ('', COMMAND))
@@ -165,6 +183,15 @@ class MixedRetrievalTests(unittest.TestCase):
         self.assertFalse(feedback)
         self.assertNotIn('Imaginary', final)
         self.assertNotIn('imaginary.example', final)
+
+    def test_prose_paragraph_with_unknown_link_is_preserved_with_link_degraded(self):
+        from dsh_modules.retrieval_citations import omit_unsupported_citations
+        text = '#### 3. 离线安装路径\n\n可以从 [官方 Release 页面](https://unknown.example/releases) 下载离线安装包后运行命令。'
+        unknown = [('官方 Release 页面', 'https://unknown.example/releases')]
+        result = omit_unsupported_citations(text, unknown)
+        self.assertIn('离线安装路径', result)
+        self.assertIn('官方 Release 页面', result)
+        self.assertNotIn('https://unknown.example/releases', result)
 
     def test_personal_document_title_resolves_to_its_real_ui_link(self):
         from dsh_modules.retrieval_citations import assess_citations
@@ -241,6 +268,14 @@ class MixedRetrievalTests(unittest.TestCase):
                                       web_available=True, weather_intent=False, deadline=None, telemetry=Mock())
         search.assert_not_called()
         self.assertFalse(result.plan.web_allowed)
+
+    def test_auto_match_rejects_false_positive_ai_docs_without_entity_overlap(self):
+        from dsh_modules.personal_knowledge_search import _has_distinct_entity_overlap
+        doc_name = 'Microsoft Agentic AI 企业级架构全景解析与治理指南.md'
+        doc_content = '本文介绍企业级智能体架构与治理指南，包含云原生部署与运行。'
+        self.assertFalse(_has_distinct_entity_overlap('pi agent可以用命令行执行会话吗？', doc_name, doc_content))
+        self.assertFalse(_has_distinct_entity_overlap('pi agent的命令行用法', doc_name, doc_content))
+        self.assertTrue(_has_distinct_entity_overlap('我的资料里AI网关如何部署', 'AI网关资料1', 'AI 网关的内部配置约定。'))
 
     def test_web_only_workflow_never_scans_personal_documents(self):
         from dsh_modules.retrieval_workflow import retrieve_context

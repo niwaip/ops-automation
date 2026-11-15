@@ -66,7 +66,7 @@ class TerminalArtifactClaimTests(unittest.TestCase):
                 [{'role': 'user', 'content': '保存为报告的skill'}], model='test',
                 policy=RuntimePolicy(), tools=[], max_rounds=1,
                 is_generate_intent=False, is_inspect_intent=True, turn_start_time=self.start)
-        self.assertIn('本次文件生成未完成', result.final_text)
+        self.assertTrue('目标文件未能成功生成' in result.final_text or '本次文件生成未完成' in result.final_text)
         self.assertNotIn('已生成文件', result.final_text)
         self.assertTrue(any(d['guard'] == 'artifact_delivery' for d in result.telemetry.guard_decisions))
 

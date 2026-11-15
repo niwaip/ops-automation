@@ -107,7 +107,10 @@ class ArtifactExporter:
         turn_start_time: float = None,
         is_design_intent: bool = False,
         prompt: str = None,
-        history: List[dict] = None
+        history: List[dict] = None,
+        is_generate_intent: bool = False,
+        expected_deliverables: List[str] = None,
+        output_mode: str = None,
     ) -> Tuple[str, List[str]]:
         """
         Extracts HTML from output, writes to workspace, and injects interactive banner if needed.
@@ -244,12 +247,29 @@ class ArtifactExporter:
         names_non_web_format = bool(
             re.search(r'(?:pptx?|slides?|幻灯片|演示文稿|pdf|docx?|word|xlsx?|excel)', user_cmd, re.I)
         )
-        html_cues = ["html", "网页", "页面", "前端", "看板", "大屏", "原型", "demo", "五子棋", "ppt", "幻灯片", "演示文稿", "单页"]
-        has_html_intent = (not names_non_web_format) and (
-            is_ppt_intent
-            or is_design_intent
-            or any(cue in user_cmd for cue in html_cues)
-            or ("报告" in user_cmd and any(cue in user_cmd for cue in ["单页", "一页", "html", "网页"]))
+        from .intent_contract import is_inquiry_or_consultation, has_positive_generate_action
+        is_inquiry = is_inquiry_or_consultation(user_cmd)
+        has_pos_gen = has_positive_generate_action(user_cmd) or is_generate_intent
+
+        has_structured_web_delivery = bool(
+            re.search(
+                r'(?:做|制作|生成|创建|开发|写|设计|构建|导出|产出|编译)[^，。\n]{0,8}(?:html|网页|单页|看板|大屏|页面|图表|原型|demo|小游戏|应用|spa|五子棋)',
+                user_cmd
+            )
+            or re.search(r'\.(?:html|htm)\b', user_cmd)
+            or re.search(r'(?:单页|一页)\s*(?:报告|报表|report)', user_cmd)
+            or re.search(r'(?:五子棋|贪吃蛇|计算器|游戏|小游戏)\s*(?:网页|demo|原型|html)', user_cmd)
+        )
+
+        has_html_intent = (
+            (not names_non_web_format)
+            and (not is_inquiry or has_pos_gen)
+            and (output_mode != 'conversation' or has_pos_gen or has_structured_web_delivery)
+            and (
+                is_ppt_intent
+                or (is_design_intent and (has_pos_gen or has_structured_web_delivery))
+                or has_structured_web_delivery
+            )
         )
 
         if not target_file and has_html_intent and Path(workspace_dir).exists():
@@ -275,7 +295,9 @@ class ArtifactExporter:
                     workspace_dir=workspace_dir,
                     turn_start_time=turn_start_time,
                     is_design_intent=is_design_intent,
-                    is_ppt_intent=is_ppt_intent
+                    is_ppt_intent=is_ppt_intent,
+                    is_generate_intent=has_pos_gen,
+                    output_mode=output_mode
                 )
                 if mat_path and Path(mat_path).exists() and is_plausible_html_file(Path(mat_path)):
                     target_file = Path(mat_path)

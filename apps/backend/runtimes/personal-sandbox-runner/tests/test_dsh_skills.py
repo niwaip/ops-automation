@@ -957,6 +957,41 @@ class TestDshSkillsAndArtifacts(unittest.TestCase):
         )
         self.assertTrue(res_custom.is_ppt_intent)
 
+    def test_mid_sentence_pronoun_contextual_resolution(self):
+        """验证句中中置代词（如'调用它的话'）能够准确消歧出前文核心实体，且排除疑问后缀"""
+        history = [
+            {"role": "user", "content": "nuclei是什么，如何安装，有什么作用"},
+            {"role": "assistant", "content": "nuclei 是一款开源漏洞扫描器..."}
+        ]
+        # 1. 验证历史核心主体实体提取
+        ent = SkillRouter.extract_entity_from_history(history)
+        self.assertEqual(ent, "nuclei")
+
+        # 2. 验证中置代词精准自然语言就地重写
+        resolved = SkillRouter.resolve_contextual_query("用ai工具调用它的话，用docker还是直接安装比较好", history)
+        self.assertEqual(resolved, "用ai工具调用nuclei的话，用docker还是直接安装比较好")
+
+        # 3. 验证选型决策型追问（比较好、更推荐）命中省略式追问
+        resolved_elliptical = SkillRouter.resolve_contextual_query("docker还是直接安装比较好", history)
+        self.assertIn("nuclei", resolved_elliptical)
+        self.assertIn("比较好", resolved_elliptical)
+
+    def test_dynamic_slash_aliases_fast_path(self):
+        """验证 Slash 命令快速路由支持从技能元数据动态识别 aliases"""
+        custom_skill = {
+            "id": "my-cool-tool",
+            "name": "My Cool Tool",
+            "aliases": ["mct", "cool"],
+            "deliverables": [],
+            "mode": "",
+            "category": ""
+        }
+        res = SkillRouter.route("/mct", available_skills=[custom_skill])
+        self.assertEqual(res.skill_id, "my-cool-tool")
+
+        res2 = SkillRouter.route("/cool", available_skills=[custom_skill])
+        self.assertEqual(res2.skill_id, "my-cool-tool")
+
 
 if __name__ == "__main__":
     unittest.main()

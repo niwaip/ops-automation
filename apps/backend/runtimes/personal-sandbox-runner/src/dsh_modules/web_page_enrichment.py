@@ -4,6 +4,23 @@ import re
 from typing import Optional
 
 
+def normalize_github_fetch_url(url: str) -> Optional[str]:
+    """Resolves GitHub repo or blob web URLs to raw.githubusercontent.com targets to bypass scraping blocks."""
+    if not url or "github.com" not in url.lower():
+        return None
+    clean_url = url.strip()
+    m_blob = re.match(r"^https?://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.*)$", clean_url, re.I)
+    if m_blob:
+        owner, repo, branch, path = m_blob.groups()
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}"
+    m_repo = re.match(r"^https?://github\.com/([^/]+)/([^/]+)/?$", clean_url, re.I)
+    if m_repo:
+        owner, repo = m_repo.groups()
+        if owner.lower() not in {"settings", "features", "topics", "collections", "events", "about", "orgs"}:
+            return f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md"
+    return None
+
+
 def enrich_search_context_with_pages(
     search_context: str,
     max_pages: int = 3,

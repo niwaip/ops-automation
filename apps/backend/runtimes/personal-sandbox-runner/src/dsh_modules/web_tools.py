@@ -237,7 +237,7 @@ def _parse_html_main(raw_html: str, target_url: str, max_chars: int) -> Optional
     main_m = re.search(r'<(?:main|body)\b[^>]*>(.*?)</(?:main|body)>', raw_html, re.DOTALL | re.I)
     content = main_m.group(1) if main_m else raw_html
 
-    clean = re.sub(r'<(?:script|style|svg|noscript|nav|header|footer|aside)[^>]*>.*?</(?:script|style|svg|noscript|nav|header|footer|aside)>', '', content, flags=re.DOTALL | re.I)
+    clean = re.sub(r'<(?:script|style|svg|noscript|nav|header|footer|aside|template)[^>]*>.*?</(?:script|style|svg|noscript|nav|header|footer|aside|template)>', '', content, flags=re.DOTALL | re.I)
     clean = re.sub(r'<!--.*?-->', '', clean, flags=re.DOTALL)
     clean = re.sub(r'<h[1-6][^>]*>(.*?)</h[1-6]>', r'\n\n### \1\n', clean, flags=re.I)
     clean = re.sub(r'<a[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', r'[\2](\1)', clean, flags=re.I)
@@ -444,6 +444,33 @@ def fetch_page_detailed(
     auth_state = default_auth_vault.load_storage_state(auth_domain or target_url)
     if auth_state:
         provenance["auth_injected"] = True
+
+    # 2.5 GitHub 原始源快速直取 (raw.githubusercontent.com)，优先读取纯文本/Markdown 彻底免疫反爬与拦截
+    from .web_page_enrichment import normalize_github_fetch_url
+    gh_raw_url = normalize_github_fetch_url(target_url)
+    if gh_raw_url:
+        try:
+            to_gh = min(check_deadline(deadline, default_timeout=5.0), 5.0)
+            req_gh = urllib.request.Request(
+                gh_raw_url,
+                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
+            )
+            opener_gh = urllib.request.build_opener(SSRFSafeRedirectHandler(), SSRFHTTPHandler(), SSRFHTTPSHandler())
+            with opener_gh.open(req_gh, timeout=to_gh) as resp_gh:
+                raw_text = _read_limited_response(resp_gh)
+                if raw_text and len(raw_text.strip()) > 30:
+                    provenance["backend"] = "raw_github"
+                    provenance["target_url"] = gh_raw_url
+                    provenance["outcome"] = WebOutcome.VALID_CONTENT.value
+                    provenance["latency_ms"] = round((time.monotonic() - start_time) * 1000, 2)
+                    clean_md = raw_text.strip()[:max_chars]
+                    return ToolResult.success(
+                        data={"url": target_url, "content": clean_md, "raw_url": gh_raw_url},
+                        text=clean_md,
+                        provenance=provenance
+                    )
+        except Exception:
+            pass
 
     # 3. 优先执行 HTTP 请求 + 正文提取
     to1 = check_deadline(deadline, default_timeout=10.0)

@@ -726,6 +726,9 @@ def cmd_run(args):
                 and not is_native_pptx_task
                 and not (skill_res.is_inspect_intent and not skill_res.is_generate_intent)
             )
+            output_mode = None
+            if skill_res and getattr(skill_res, "admission", None):
+                output_mode = skill_res.admission.get("output_mode")
             final_text, exported_html_files = ArtifactExporter.export_html(
                 raw_final_text,
                 is_active_ppt_gen,
@@ -733,7 +736,10 @@ def cmd_run(args):
                 turn_start_time=overall_start_time,
                 is_design_intent=skill_res.is_design_intent if skill_res else False,
                 prompt=prompt,
-                history=existing_history
+                history=existing_history,
+                is_generate_intent=bool(skill_res and skill_res.is_generate_intent),
+                expected_deliverables=skill_res.deliverables if skill_res else None,
+                output_mode=output_mode
             )
 
             detected_deliverables = ArtifactExporter.export_deliverables(

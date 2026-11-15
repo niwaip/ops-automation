@@ -9,9 +9,9 @@ DEPLOYMENT_RE = re.compile(
     r'(?:如何|怎么|怎样).{0,12}配置|'
     r'\b(?:deploy\w*|install\w*|configur\w*|setup|quickstart)\b', re.I)
 TECHNOLOGY_RE = re.compile(
-    r'网关|插件|扩展|生态|版本|源码|开源|框架|模型|数据库|服务器|软件|'
-    r'\b(?:gateway|sdk|api|github|repo|plugin|extension|registry|marketplace|'
-    r'release|changelog|docker|kubernetes|helm|linux|python|node|fastapi)\b', re.I)
+    r'网关|插件|扩展|生态|版本|源码|开源|框架|模型|数据库|服务器|软件|智能体|命令行|终端|技能|'
+    r'(?<![a-zA-Z0-9_])(?:gateway|sdk|api|github|repo|plugin|extension|registry|marketplace|'
+    r'release|changelog|docker|kubernetes|helm|linux|python|node|fastapi|agent|cli|terminal|prompt|skills?)(?![a-zA-Z0-9_])', re.I)
 EXPLICIT_WEB_RE = re.compile(
     r'^\s*/search\b|联网|上网|查网|全网|网络(?:搜索|查询)|'
     r'\b(?:search (?:the )?(?:web|internet)|look up|browse)\b', re.I)
@@ -60,7 +60,11 @@ def plan_retrieval(prompt: str, *, web_available: bool, routed_search: bool = Fa
         return RetrievalPlan(True, False, personal_allowed, 'personal_first', deployment)
     public_technical = is_technical_query(query) and bool(
         deployment or FRESH_RE.search(query) or re.search(
-            r'有哪些|有什么|选型|推荐|对比|兼容|支持哪些|版本|\b(?:compare|recommend|compatib\w*)\b', query, re.I))
+            r'有哪些|有什么|选型|推荐|对比|兼容|支持哪些|版本|怎么(?:用|调用|执行|运行|操作)|如何(?:用|调用|执行|运行|操作)|'
+            r'(?:用法|使用方法|使用说明|调用方式|调用方法|命令说明|参数说明|使用指南|使用手册|操作指南|命令行说明)|'
+            r'(?:查看|查阅|查下|看一下|看下|了解).{0,10}(?:具体)?(?:内容|详情|代码|源码|实现|说明|文档|介绍)|'
+            r'(?:具体|详细)?(?:内容|详情|介绍|说明|文档|源码|代码|实现)|'
+            r'(?:可以|能|能否|可否|支持).{0,12}(?:吗|么|\?|？)|(?<![a-zA-Z0-9_])(?:compare|recommend|compatib\w*|usage|invoke|details|content|readme)(?![a-zA-Z0-9_])', query, re.I))
     prefetch = bool(routed_search or public_technical)
     return RetrievalPlan(True, prefetch, personal_allowed,
                          'public_technical' if public_technical else 'routed_search' if routed_search else 'on_demand', deployment)
@@ -86,7 +90,7 @@ def retrieval_guidance(prompt: str, *, has_personal: bool, has_web: bool,
     elif plan.reason == 'explicit_web':
         lines.append('- 用户明确要求联网，必须使用本轮网络证据；已有个人资料用于环境约束和相关补充。')
     else:
-        lines.append('- 先利用相关个人资料；遇到公开信息时效性、版本或证据缺口，主动 web_search 并按需 fetch_page，不需要等待用户再次说“联网”。')
+        lines.append('- 先利用相关个人资料；遇到公开信息时效性、版本、具体工具 CLI 语法或证据缺口，必须主动调用 web_search 并按需 fetch_page 检索核实，严禁以“非联网环境”为由推诿或向用户索要源码/链接。')
     if not plan.personal_allowed:
         lines.append('- 用户限定网络来源，不检索或使用个人空间资料。')
     if plan.deployment:

@@ -47,6 +47,28 @@ def _record(action: str, reason: dict) -> None:
         tracker.record_guard('personal_knowledge', action, reason)
 
 
+GENERIC_AI_TERMS = {
+    'ai', 'agent', 'agents', 'llm', 'model', 'api', 'cli', 'sdk', 'app', 'tool', 'tools',
+    '智能体', '模型', '架构', '开发', '会话', '命令行', '接口', '应用', '平台', '系统',
+    '如何', '怎么', '怎样', '使用', '用法', '说明', '指南', '文档', '资料', '实践', '规范',
+    '可以', '能否', '可否', '吗', '么', '的', '了', '在', '是', '有', '个',
+    '命令', '令行', '行用', '行用法', '令行用', '的命令', '的命令行用法',
+    '我的', '的资', '料里', '我的资', '的资料', '资料里', '我的资料里',
+    '关如', '何部', '网关如', '关如何', '如何部', '何部署', '网关如何部署'
+}
+
+
+def _has_distinct_entity_overlap(query: str, doc_name: str, doc_content: str) -> bool:
+    """Ensure auto-matched documents contain at least one distinctive query entity, not just generic AI buzzwords."""
+    from .skill_router import extract_query_features
+    features = extract_query_features(query)
+    distinctive = [f.lower() for f in features if f.lower() not in GENERIC_AI_TERMS and len(f) >= 2]
+    if not distinctive:
+        return True
+    haystack = f"{doc_name} {doc_content[:6000]}".lower()
+    return any(d in haystack for d in distinctive)
+
+
 def scan_personal_knowledge(prompt: Optional[str] = None, auto_match_only: bool = False) -> str:
     """Search the user's canonical personal workspace; failures never fall back to stale files."""
     global _LAST_SCANNED_KNOWLEDGE_FILES
@@ -71,6 +93,8 @@ def scan_personal_knowledge(prompt: Optional[str] = None, auto_match_only: bool 
                 'contentSha256': doc.get('contentSha256'), 'tags': doc.get('tags', []),
                 'content': doc['content'],
             }
+            if auto_match_only and not _has_distinct_entity_overlap(query, entry['name'], entry['content']):
+                continue
             _LAST_SCANNED_KNOWLEDGE_FILES.append(entry)
             sections.append(
                 f"- [{entry['name']}]({entry['url']})\n"

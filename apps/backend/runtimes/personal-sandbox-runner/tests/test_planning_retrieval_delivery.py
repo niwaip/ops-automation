@@ -84,6 +84,46 @@ class PlanningRetrievalDeliveryTests(unittest.TestCase):
         self.assertEqual(result.telemetry.answer_validation["reason"], "requested_title")
         model.assert_called_once()
 
+    def test_embedded_payload_translation_blocks_planning_and_masks_external_tools(self):
+        from dsh_modules.planning_phase import should_run_planning_phase, is_fact_retrieval_planning_needed
+        from dsh_modules.tool_routing import select_active_tools
+        from types import SimpleNamespace
+
+        prompt = (
+            "【推荐的通知设置方式：在Service Health创建运行状况警报 "
+            "服务包含IOT HUB相关，事件类型全选，区域全选，添加操作组（组内包含可以接收电子邮件通知的地址），"
+            "以便后续发布了通知由Service Health触发给组内的地址发送电子邮件。\n】翻译内容为日语"
+        )
+        skill_res = SimpleNamespace(
+            skill_id=None,
+            deliverables=[],
+            is_generate_intent=False,
+            requires_execution=False,
+            is_inspect_intent=True,
+            is_guide_intent=False,
+            is_ppt_intent=False,
+            is_office_intent=False,
+            is_search_intent=False,
+            is_research_intent=False,
+            is_send_intent=False,
+            is_knowledge_intent=False,
+            admission={"output_mode": "conversation", "task_mode": "consult", "artifact_types": []},
+            source_formats=[],
+        )
+        policy = RuntimePolicy(thinking=True)
+        should_plan, is_deliv = should_run_planning_phase(prompt, skill_res, policy)
+        self.assertFalse(should_plan)
+        self.assertFalse(is_deliv)
+        self.assertFalse(is_fact_retrieval_planning_needed(prompt, skill_res))
+
+        # 验证工具面裁剪：纯文本翻译任务不得暴露 web_search、fetch_page 或 MCP 外部工具 (如高德地图)
+        tools = select_active_tools(prompt, skill_res, is_search_intent=False, has_web_search_permission=True)
+        tool_names = {t.get("function", {}).get("name") for t in tools}
+        self.assertNotIn("web_search", tool_names)
+        self.assertNotIn("fetch_page", tool_names)
+        self.assertNotIn("list_external_tools", tool_names)
+        self.assertNotIn("call_external_tool", tool_names)
+
 
 if __name__ == "__main__":
     unittest.main()

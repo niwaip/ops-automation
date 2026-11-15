@@ -136,6 +136,13 @@ def get_available_skills() -> list:
                                         i += 1
                                         continue
 
+                                    if stripped.startswith("-") and current_block_key == "aliases":
+                                        alias_item = stripped.lstrip("-").strip().strip("\"'").lower()
+                                        if alias_item:
+                                            meta["aliases"].append(alias_item)
+                                        i += 1
+                                        continue
+
                                     if (line.startswith("  ") or line.startswith("\t")) and current_block_key == "od":
                                         if ":" in stripped:
                                             sub_k, sub_v = stripped.split(":", 1)
@@ -183,6 +190,12 @@ def get_available_skills() -> list:
                                                 meta["tags"].extend(parts_tags)
                                             else:
                                                 current_block_key = "tags"
+                                        elif k in ("aliases", "alias"):
+                                            if v.startswith("[") and v.endswith("]"):
+                                                parts_a = [t.strip().strip("\"'").lower() for t in v[1:-1].split(",") if t.strip()]
+                                                meta["aliases"].extend(parts_a)
+                                            else:
+                                                current_block_key = "aliases"
                                         elif k == "deliverables":
                                             if v.startswith("[") and v.endswith("]"):
                                                 parts_d = [t.strip().strip("\"'").lower() for t in v[1:-1].split(",") if t.strip()]

@@ -52,11 +52,30 @@ def retrieve_context(prompt, skill_res, *, existing_history, session_files,
             if personal:
                 skill_res.is_knowledge_intent = True
     web = ''
+    # 前置明确目标 URL 直取：当用户指令包含明确目标网址时，直接抓取正文作为核心第一手事实
+    import re
+    explicit_urls = [u.rstrip('.,;') for u in re.findall(r'https?://[^\s)\]>"`]+', prompt or '')]
+    if plan.web_allowed and explicit_urls:
+        from .tools import fetch_page
+        for target_url in explicit_urls[:2]:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            try:
+                print(f'🌐 [Harness Direct Fetch] 前置直取目标网页: {target_url}', flush=True)
+                page_text = fetch_page(target_url, max_chars=8000, deadline=deadline)
+                if page_text and not page_text.startswith(('未能获取', '【安全拦截】', '获取网页内容失败')):
+                    web_entry = f"1. [目标页面: {target_url}]({target_url})\n{page_text.strip()}\n\n"
+                    web = web_entry + web
+                    telemetry.record_tool_call("fetch_page", {"url": target_url}, "success")
+            except Exception as e:
+                print(f'⚠️ [Harness Direct Fetch] 前置直取失败 ({target_url}): {e}', flush=True)
+
     if plan.prefetch_web:
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError('Task deadline exceeded before retrieval')
         print(f'🔍 [Harness Web Search] 正在检索: {query}', flush=True)
-        web = perform_multi_web_search(query, deadline=deadline)
+        search_res = perform_multi_web_search(query, deadline=deadline)
+        web = (web + '\n\n' + search_res).strip() if web else search_res
     documents = get_last_scanned_knowledge_files()
     selected, web, metadata = select_evidence(query, documents, web)
     missing = _missing_facets(plan, metadata)

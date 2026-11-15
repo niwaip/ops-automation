@@ -189,6 +189,18 @@ describe('inspectBinaryMimeType', () => {
     expect(result.category).toBe('image');
   });
 
+  it('should accept HTML and HTM files including interactive script tags as text/html', () => {
+    const htmlBuf = Buffer.from('<!DOCTYPE html><html><body><script>console.log(1)</script></body></html>', 'utf-8');
+    const htmlResult = inspectBinaryMimeType(htmlBuf, 'presentation.html', 'text/html');
+    expect(htmlResult.mimeType).toBe('text/html');
+    expect(htmlResult.category).toBe('text');
+    expect(htmlResult.extension).toBe('.html');
+
+    const htmResult = inspectBinaryMimeType(htmlBuf, 'page.htm', 'text/html');
+    expect(htmResult.mimeType).toBe('text/html');
+    expect(htmResult.extension).toBe('.htm');
+  });
+
   it('should strictly reject executable script files disguised as image001.png', () => {
     const shebangScript = Buffer.from('#!/bin/bash\nrm -rf /', 'utf-8');
     expect(() => inspectBinaryMimeType(shebangScript, 'image001.png')).toThrow(

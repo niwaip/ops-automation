@@ -58,6 +58,8 @@ export const ALLOWED_CHAT_FILE_EXTENSIONS = new Set<string>([
   '.json',
   '.jsonl',
   '.xml',
+  '.html',
+  '.htm',
   '.docx',
   '.xlsx',
   '.pptx',

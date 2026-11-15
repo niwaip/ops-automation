@@ -63,6 +63,7 @@ def is_weather_inquiry(prompt: str, skill_res: Any = None) -> bool:
 def is_document_translation_task(prompt: str, skill_res: Any = None) -> bool:
     """Checks whether the task is an existing document/presentation multi-language translation task.
 
+    Requires an actual target document/file deliverable or uploaded attachment.
     In these tasks, the execution pattern is deterministic:
     extract strings -> read JSON -> translate & write JSON -> rebuild target document.
     Exposing tools outside {bash, read_file, write_json} creates cognitive noise,
@@ -70,7 +71,12 @@ def is_document_translation_task(prompt: str, skill_res: Any = None) -> bool:
     """
     if not prompt or not isinstance(prompt, str):
         return False
-    if is_text_only_request(prompt):
+
+    # 0. 优先遵从 LLM as a Judge 产出的意图契约：纯对话输出模式绝不作为文档翻译处理
+    admission = getattr(skill_res, "admission", None) or {}
+    if admission.get("output_mode") == "conversation" and not admission.get("artifact_types"):
+        return False
+    if is_text_only_request(prompt, intent=admission):
         return False
 
     lower = prompt.lower()
@@ -89,13 +95,14 @@ def is_document_translation_task(prompt: str, skill_res: Any = None) -> bool:
     has_doc_deliverable = any(d.endswith(('.pptx', '.ppt', '.docx', '.doc', '.xlsx', '.xls', '.pdf')) for d in delivs)
     skill_id = getattr(skill_res, "skill_id", "") or ""
 
-    has_doc_keyword = bool(re.search(
-        r'ppt|pptx|word|docx|excel|xlsx|幻灯片|演示文稿|文档|文件|presentation|slides|attachment',
-        lower
-    ))
     has_attachment = bool(re.search(r'【(?:当前轮次用户上传附件|当前会话有效附件清单)】', prompt))
+    has_explicit_file_target = bool(re.search(
+        r'(?:导出|生成|保存为|另存为|制作|落地)\s*(?:文件|文档|表格|ppt|pptx|word|docx|excel|xlsx|pdf)',
+        lower
+    )) or bool(re.search(r'\.(?:xlsx?|docx?|pptx?|pdf)\b', lower))
 
-    return bool(has_doc_deliverable or skill_id in ('pptx', 'docx', 'xlsx', 'presentation') or has_doc_keyword or has_attachment)
+    # 必须存在真实的实体附件，或者明确的落地文件交付物，绝不能仅凭 prompt 中出现“文档/文件”等引用词就下发 bash
+    return bool(has_doc_deliverable or (has_attachment and (skill_id in ('pptx', 'docx', 'xlsx', 'presentation') or has_explicit_file_target or has_doc_deliverable)))
 
 
 def _select_native_tools(
@@ -266,6 +273,10 @@ def _select_native_tools(
             allowed.add("send_file")
         return get_sandbox_tools(allowed_names=allowed)
 
+    admission = getattr(skill_res, "admission", None) or {}
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_search = is_search_intent or getattr(skill_res, "is_research_intent", False)
+
     # 6. 纯查看/审阅/归纳/数据分析意图：限制在只读分析工具面，阻断 patch_file、write_markdown、create_reminders 等副作用写盘工具
     if not is_modify and skill_res.is_inspect_intent and not (skill_res.is_generate_intent or skill_res.requires_execution):
         allowed = {"read_file", "scan_knowledge", "vision_inspect"}
@@ -278,7 +289,7 @@ def _select_native_tools(
         )
         if is_table_or_calc_context:
             allowed.update({"bash", "compare_spreadsheet_columns"})
-        if has_web_search_permission:
+        if (not is_conv_mode or is_search) and has_web_search_permission:
             allowed.update({"web_search", "fetch_page"})
         if skill_res.is_send_intent:
             allowed.add("send_file")
@@ -286,7 +297,7 @@ def _select_native_tools(
 
     # 7. 纯查阅/审阅/只读归纳任务：严格遵循最小特权原则，仅开放只读工具，严禁授予 bash
     elif not is_modify and skill_res.is_inspect_intent and not skill_res.is_generate_intent:
-        allowed = {"web_search", "fetch_page"} if has_web_search_permission else set()
+        allowed = {"web_search", "fetch_page"} if (not is_conv_mode or is_search) and has_web_search_permission else set()
         if is_weather_inquiry(prompt, skill_res):
             allowed.add("weather")
         if REMINDER_RE.search(prompt):
@@ -299,7 +310,7 @@ def _select_native_tools(
         tools = get_sandbox_tools(allowed_names=allowed)
 
     # 8. 复杂生成、组合任务或明确需要物理落盘产物的技能：采用智能分层按需剪枝，杜绝无脑注入全部28个工具
-    elif not is_text_only_request(prompt) and (is_modify or is_custom_edit or skill_res.is_generate_intent or skill_res.requires_execution or (skill_res.skill_id and not skill_res.is_inspect_intent)):
+    elif not is_text_only_request(prompt, intent=getattr(skill_res, "admission", None)) and not ((getattr(skill_res, "admission", None) or {}).get("output_mode") == "conversation" and not (getattr(skill_res, "admission", None) or {}).get("artifact_types")) and (is_modify or is_custom_edit or skill_res.is_generate_intent or skill_res.requires_execution or (skill_res.skill_id and not skill_res.is_inspect_intent)):
         allowed = {"bash", "read_file"}
         if getattr(skill_res, "has_unloaded_sections", False):
             allowed.add("read_skill")
@@ -362,7 +373,13 @@ def _select_native_tools(
 
         tools = get_sandbox_tools(allowed_names=allowed)
     else:
-        allowed = {"web_search", "fetch_page"} if has_web_search_permission else set()
+        admission = getattr(skill_res, "admission", None) or {}
+        is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+        is_search = is_search_intent or getattr(skill_res, "is_research_intent", False)
+
+        allowed = set()
+        if has_web_search_permission and not is_network_search_forbidden(prompt):
+            allowed.update({"web_search", "fetch_page"})
         if is_weather_inquiry(prompt, skill_res):
             allowed.add("weather")
         if REMINDER_RE.search(prompt):
@@ -464,6 +481,15 @@ def select_active_tools(prompt, skill_res, is_search_intent, has_web_search_perm
     )
     if is_document_translation_task(prompt, skill_res):
         return tools
+    admission = getattr(skill_res, "admission", None) or {}
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_search = is_search_intent or getattr(skill_res, "is_research_intent", False)
+    is_mcp_skill = str(getattr(skill_res, "skill_id", "") or "").startswith("mcp-")
+
+    if is_conv_mode and not is_search and not is_mcp_skill:
+        # 纯文本对话/翻译/润色/问答任务，且无显式外网搜索或专属 MCP 技能，严禁向模型注入外部 MCP 工具面
+        return tools
+
     if not is_network_search_forbidden(prompt) and os.environ.get('DSH_MCP_ENABLED', 'true').lower() == 'true':
         from .mcp_tools import MCP_TOOL_NAMES
         from .mcp_skill_catalog import available_mcp_skills

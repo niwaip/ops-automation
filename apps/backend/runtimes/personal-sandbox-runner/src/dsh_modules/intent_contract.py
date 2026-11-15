@@ -459,3 +459,30 @@ def has_positive_generate_action(query: str, generate_patterns: Optional[List[st
         if any(g in c_clean.lower() for g in generate_patterns):
             return True
     return False
+
+
+INQUIRY_PATTERNS_RE = re.compile(
+    r'(?:'
+    r'(?:吗|么|嘛|吧|呢|？|\?)\s*$|'
+    r'(?:是否|能否|可否|可以|支持|有无|有没有|是不是|能不能|会否|需不需要|要不要).*?(?:吗|么|嘛|呢|\?|？)|'
+    r'(?:是什么|怎么用|如何|怎样|为什么|为何|啥意思|有哪些|怎么配置|怎么部署|怎么运行|怎么启动|如何实现|怎么写|怎么调)|'
+    r'(?:区别|差异|对比|优缺点|评价|架构|原理|机制|支持认证|支持鉴权|支持登录)|'
+    r'(?:报错|错误|异常|失败|排查|定位|解决|原因)(?:怎么|如何|是什么|分析)?'
+    r')',
+    re.I
+)
+
+
+def is_inquiry_or_consultation(query: str) -> bool:
+    """
+    Checks whether a query is primarily an interrogative question, consultation,
+    or technical inquiry (e.g. '前端页面支持认证吗？', '如何启动', '报错怎么解决', '是什么'),
+    which should NOT be treated as a physical artifact generation request unless
+    explicitly accompanied by positive generation actions (e.g. '生成', '做个').
+    """
+    if not query or not isinstance(query, str):
+        return False
+    if has_positive_generate_action(query):
+        return False
+    return bool(INQUIRY_PATTERNS_RE.search(query.strip()))
+

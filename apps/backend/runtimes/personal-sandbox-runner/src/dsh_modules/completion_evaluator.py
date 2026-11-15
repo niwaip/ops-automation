@@ -330,6 +330,19 @@ def evaluate_no_tool_turn(
         )
         return CompletionDecision("continue", msg, bumped_budget, category="spreadsheet_update_force")
 
+    bumped_max_rounds = min(hard_ceiling, max_rounds + 1)
+
+    # 0. 内部计划与伪工具调用拦截（优先于预算放行，绝不允许将计划草稿当作完成答复直接呈现）
+    if not is_guide_intent and is_internal_plan_output(reply_text):
+        if round_idx < hard_ceiling - 1 and guard_nudges_count < 3:
+            print("⚡ [Harness Plan Guard] 检测到内部执行草稿，正在引导模型调用工具或输出最终结果...", flush=True)
+            msg = (
+                "【系统行动执行拦截】：检测到当前输出仍为内部执行计划或工具调用预告（尚未实际执行任何工具）。\n"
+                "严禁仅向用户输出预告或行动草稿！若需检索或查看内容，请立即通过 Function Calling 协议调用对应工具；"
+                "若不调用工具，请直接向用户给出最终结论。"
+            )
+            return CompletionDecision("continue", msg, bumped_max_rounds, category="internal_plan")
+
     max_guard_nudges = 2 if is_generate_intent else 1
     if guard_nudges_count >= max_guard_nudges or round_idx >= hard_ceiling - 1:
         if execution_evidence is not None and round_idx < hard_ceiling - 1:
@@ -339,17 +352,6 @@ def evaluate_no_tool_turn(
                 new_max = min(hard_ceiling, max_rounds + 1) if round_idx >= max_rounds - 1 else max_rounds
                 return CompletionDecision("continue", validation.feedback_message, new_max, category="contract_repair")
         return CompletionDecision("pass", None, max_rounds)
-
-    bumped_max_rounds = min(hard_ceiling, max_rounds + 1)
-
-    # 0. 内部计划与伪工具调用拦截
-    if not is_guide_intent and is_internal_plan_output(reply_text):
-        print("⚡ [Harness Plan Guard] 检测到内部执行草稿，正在引导模型调用工具或输出最终结果...", flush=True)
-        msg = (
-            "检测到当前输出仍为内部执行计划或草稿。若需进一步操作请发起对应工具调用；"
-            "若任务已完成，请直接输出最终的中文结论。"
-        )
-        return CompletionDecision("continue", msg, bumped_max_rounds, category="internal_plan")
 
     # 0.1 虚假工具调用/失败捏造拦截 (Fake Tool Execution/Failure Claim Guard)
     fake_tool_match = re.search(

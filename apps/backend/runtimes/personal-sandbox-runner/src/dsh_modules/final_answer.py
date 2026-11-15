@@ -147,6 +147,9 @@ def _sanitize_presentation_delivery(
     if not text:
         return text
 
+    if is_text_only_request(prompt):
+        return _clean_engineering_jargon(text)
+
     is_pptx_target = bool(
         expected_deliverables and any(ext.lower().endswith(".pptx") for ext in expected_deliverables)
     ) or bool(re.search(r'(?:pptx?|幻灯片|演示文稿|ppt)', prompt or "", re.I))
@@ -299,7 +302,7 @@ def _sanitize_presentation_delivery(
         )
         is_only_term_list = bool(re.search(r'^\s*(?:#*\s*)?\*{0,2}(?:关键)?术语对照', text.strip()))
 
-        if has_docx_jargon or is_mechanical_docx_checklist or is_only_term_list or (len(text) > 800 and bool(re.search(r'(?:保持格式|翻译)', prompt or ""))):
+        if not is_text_only_request(prompt) and (has_docx_jargon or is_mechanical_docx_checklist or is_only_term_list):
             logger.info("Sanitizing mechanical technical delivery report for DOCX task")
             is_ja_req = any(code in (prompt or "").lower() for code in ["日", "ja", "jp", "japanese"])
             is_en_req = any(code in (prompt or "").lower() for code in ["英", "en", "us", "english"])
@@ -373,7 +376,7 @@ def _sanitize_presentation_delivery(
         has_xlsx_jargon = any(re.search(pat, text, re.I) for pat in xlsx_jargon_patterns)
         is_only_term_list = bool(re.search(r'^\s*(?:#*\s*)?\*{0,2}(?:关键)?术语对照', text.strip()))
 
-        if has_xlsx_jargon or is_only_term_list or (len(text) > 800 and bool(re.search(r'(?:保持格式|翻译|检查清单)', prompt or ""))):
+        if not is_text_only_request(prompt) and (has_xlsx_jargon or is_only_term_list):
             logger.info("Sanitizing mechanical technical delivery report for XLSX task")
             is_zh_target = any(code in (prompt or "").lower() for code in ["中文", "zh", "cn", "汉语"])
 
@@ -532,14 +535,25 @@ def finalize_agent_text(
         has_non_html_deliverable = bool(
             expected_deliverables and any(ext.lower() in [".docx", ".xlsx", ".pdf"] for ext in expected_deliverables)
         )
-        html_cues = ["html", "网页", "单页", "大屏", "看板"]
+        from .intent_contract import is_inquiry_or_consultation, has_positive_generate_action
+        is_inquiry = is_inquiry_or_consultation(user_cmd)
+        has_pos_gen = has_positive_generate_action(user_cmd)
+
+        has_structured_web_delivery = bool(
+            re.search(
+                r'(?:做|制作|生成|创建|开发|写|设计|构建|导出|产出|编译)[^，。\n]{0,8}(?:html|网页|单页|看板|大屏|页面|图表|原型|demo|小游戏|应用|spa|五子棋)',
+                user_cmd
+            )
+            or re.search(r'\.(?:html|htm)\b', user_cmd)
+            or re.search(r'(?:单页|一页)\s*(?:报告|报表|report)', user_cmd)
+            or re.search(r'(?:五子棋|贪吃蛇|计算器|游戏|小游戏)\s*(?:网页|demo|原型|html)', user_cmd)
+        )
+
         has_html_req = (
             not names_non_web_format
             and not has_non_html_deliverable
-            and (
-                any(cue in user_cmd for cue in html_cues)
-                or ("报告" in user_cmd and any(cue in user_cmd for cue in ["单页", "一页", "html", "网页"]))
-            )
+            and (not is_inquiry or has_pos_gen)
+            and has_structured_web_delivery
         )
         if has_html_req:
             try:

@@ -1064,9 +1064,14 @@ export class ChatController {
       return;
     }
 
+    const lowerFileName = fileResult.fileName.toLowerCase();
     const isSvg =
       fileResult.mimeType === 'image/svg+xml' ||
-      fileResult.fileName.toLowerCase().endsWith('.svg');
+      lowerFileName.endsWith('.svg');
+    const isHtml =
+      fileResult.mimeType === 'text/html' ||
+      lowerFileName.endsWith('.html') ||
+      lowerFileName.endsWith('.htm');
 
     res.setHeader('Content-Type', fileResult.mimeType || 'application/octet-stream');
     res.setHeader('Content-Length', fileResult.size);
@@ -1077,7 +1082,7 @@ export class ChatController {
 
     const safeFilename = encodeURIComponent(fileResult.fileName);
 
-    if (isSvg) {
+    if (isSvg || isHtml) {
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader(
         'Content-Disposition',

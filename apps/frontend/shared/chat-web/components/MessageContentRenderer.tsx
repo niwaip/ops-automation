@@ -8,6 +8,7 @@ import { normalizeTabSeparatedTable } from '../lib/tableNormalizer';
 import { splitReportDetails } from '../lib/reportDetails';
 import { HtmlPreviewBlock } from './HtmlPreviewBlock';
 import { MermaidBlock } from './MermaidBlock';
+import { CopyOutlined, CheckOutlined } from '@ant-design/icons';
 
 interface MessageContentRendererProps {
   content: string;
@@ -276,6 +277,115 @@ export const hoistHtmlPreviewBlock = (markdownText: string): string => {
   return markdownText;
 };
 
+export const extractTextContent = (node: React.ReactNode): string => {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractTextContent).join('');
+  }
+  if (React.isValidElement(node) && (node.props as Record<string, unknown>)?.children) {
+    return extractTextContent((node.props as Record<string, unknown>).children as React.ReactNode);
+  }
+  return '';
+};
+
+export interface CodeBlockWithCopyProps {
+  preClassName?: string;
+  codeClassName?: string;
+  codeText: string;
+  children: React.ReactNode;
+  preProps?: React.ComponentPropsWithoutRef<'pre'>;
+}
+
+export const CodeBlockWithCopy: React.FC<CodeBlockWithCopyProps> = ({
+  preClassName,
+  codeClassName,
+  codeText,
+  children,
+  preProps,
+}) => {
+  const [copied, setCopied] = React.useState(false);
+
+  const handleCopy = React.useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const textToCopy = codeText.trimEnd();
+      if (!textToCopy) return;
+
+      let success = false;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(textToCopy);
+          success = true;
+        } catch {
+          success = false;
+        }
+      }
+
+      if (!success && typeof document !== 'undefined') {
+        try {
+          const textarea = document.createElement('textarea');
+          textarea.value = textToCopy;
+          textarea.style.position = 'fixed';
+          textarea.style.left = '-9999px';
+          textarea.style.top = '-9999px';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.focus();
+          textarea.select();
+          success = document.execCommand('copy');
+          document.body.removeChild(textarea);
+        } catch (err) {
+          console.error('Fallback copy failed:', err);
+        }
+      }
+
+      if (success) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    },
+    [codeText]
+  );
+
+  const langMatch = (codeClassName || '').match(/language-([a-zA-Z0-9_-]+)/);
+  const lang = langMatch ? langMatch[1] : '';
+
+  const mergedClass = ['code-block', preClassName, codeClassName].filter(Boolean).join(' ');
+
+  return (
+    <div className="code-block-wrapper">
+      <div className="code-block-header">
+        {lang && <span className="code-block-lang">{lang}</span>}
+        <button
+          type="button"
+          className={`code-block-copy-btn ${copied ? 'copied' : ''}`}
+          onClick={handleCopy}
+          aria-label={copied ? '已复制' : '复制代码'}
+          title={copied ? '已复制' : '复制代码'}
+        >
+          {copied ? (
+            <>
+              <CheckOutlined className="code-block-copy-icon" />
+              <span className="code-block-copy-text">已复制</span>
+            </>
+          ) : (
+            <>
+              <CopyOutlined className="code-block-copy-icon" />
+              <span className="code-block-copy-text">复制</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className={mergedClass} {...preProps}>
+        {children}
+      </pre>
+    </div>
+  );
+};
+
 const MessageContentRenderer: React.FC<MessageContentRendererProps> = ({
   content,
   mode,
@@ -338,23 +448,25 @@ const MessageContentRenderer: React.FC<MessageContentRendererProps> = ({
             const childElement = React.isValidElement(children) ? children : null;
             const childProps = childElement ? (childElement.props as { className?: string; children?: React.ReactNode }) : null;
             const codeClassName = childProps?.className || '';
-            const codeText = Array.isArray(childProps?.children)
-              ? childProps.children.join('')
-              : String(childProps?.children || '');
+            const codeText = extractTextContent(childProps?.children);
 
             if (isHtmlPreviewBlock(codeClassName, codeText) || isMermaidBlock(codeClassName, codeText)) {
               return <>{children}</>;
             }
 
-            const mergedClass = ['code-block', preClassName, codeClassName].filter(Boolean).join(' ');
             return (
-              <pre className={mergedClass} {...props}>
+              <CodeBlockWithCopy
+                preClassName={preClassName}
+                codeClassName={codeClassName}
+                codeText={codeText}
+                preProps={props}
+              >
                 {children}
-              </pre>
+              </CodeBlockWithCopy>
             );
           },
           code: ({ className, children, ...props }: React.ComponentPropsWithoutRef<'code'> & { className?: string }) => {
-            const codeText = Array.isArray(children) ? children.join('') : String(children || '');
+            const codeText = extractTextContent(children);
             if (isHtmlPreviewBlock(className, codeText)) {
               return (
                 <HtmlPreviewBlock

@@ -10,7 +10,6 @@ triggers:
   - "数据看板"
   - "做个看板"
   - "看板设计"
-  - "后台"
   - "管理后台"
 od:
   mode: prototype

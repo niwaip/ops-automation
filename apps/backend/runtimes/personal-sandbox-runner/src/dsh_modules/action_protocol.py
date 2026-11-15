@@ -168,7 +168,38 @@ def is_internal_plan_output(text: str) -> bool:
     has_function_call = any(
         _parse_function_call_line(line) is not None for line in stripped.splitlines()
     )
-    return planning_language and has_function_call
+    if planning_language and has_function_call:
+        return True
+
+    # 自然语言计划草稿与未执行行动承诺（如“我将调用 web_search 补充检索... 检索完成后给出归纳”）
+    dangling_promise = bool(
+        re.search(
+            r"(?:我将|接下来|准备|稍后|第二步|补充动作[：:])\s*(?:调用|使用|发起|进行).{0,30}(?:web_search|fetch_page|bash|read_file|工具|检索|搜索|抓取)",
+            stripped,
+            re.I
+        )
+    )
+    unexecuted_continuation = bool(
+        re.search(
+            r"(?:检索|搜索|抓取|获取|调用)(?:完成|结束)?后\s*[，,。\s]*"
+            r"(?:我将|再|即可|随后|给出|提供|说明|展示)",
+            stripped,
+            re.I
+        )
+    )
+    if dangling_promise and (unexecuted_continuation or "关键词" in stripped or "keywords" in stripped.lower()):
+        return True
+
+    # 包含结构化步骤骨架但无实质结论（核心意图/事实状态/补充动作）
+    has_scaffold = bool(
+        re.search(r"[-*]\s*核心意图[：:]", stripped)
+        and re.search(r"[-*]\s*事实状态[：:]", stripped)
+        and re.search(r"[-*]\s*补充动作[：:]", stripped)
+    )
+    if has_scaffold and (dangling_promise or "调用" in stripped or "检索" in stripped):
+        return True
+
+    return False
 
 
 REMINDER_TIME_RE = re.compile(
@@ -396,6 +427,57 @@ def recover_text_tool_calls(
             except Exception:
                 pass
 
+    # 自然语言工具调用意图受控恢复（支持小模型在正文中声明的只读检索/抓取，如 "我将调用 web_search 进行补充检索：- 关键词：..."）
+    m_nl_search = re.search(
+        r'(?:我将|接下来|准备|稍后|补充动作[：:]\s*立即发起补充检索[，,\s]*提取核心实体关键词[，,\s]*我将)?(?:调用|使用|发起)\s*[`\'"]?(?:web_search|search_web)[`\'"]?\s*(?:进行)?(?:补充)?(?:检索|搜索)?',
+        text or "",
+        re.I
+    )
+    if m_nl_search:
+        kw_match = re.search(r'(?:[-*]\s*)?(?:关键词|查询词|搜索词|keywords?)[：:]\s*(.+)', text, re.I)
+        queries = []
+        if kw_match:
+            raw_kws = kw_match.group(1).strip()
+            candidates = [c.strip().strip("`").strip() for c in re.split(r'[、\n]', raw_kws) if c.strip()]
+            for cand in candidates:
+                clean_cand = cand.strip("`").strip()
+                if clean_cand.startswith(('"', "'")) and clean_cand.endswith(('"', "'")) and clean_cand.count('"') == 2:
+                    clean_cand = clean_cand[1:-1].strip()
+                if clean_cand and clean_cand not in queries:
+                    queries.append(clean_cand)
+        elif user_prompt:
+            queries.append(user_prompt.strip())
+
+        if queries:
+            recovered_searches = []
+            for q_idx, q in enumerate(queries[:2]):
+                recovered_searches.append({
+                    "id": f"call_recovered_{round_idx}_nl_search_{q_idx}",
+                    "type": "function",
+                    "function": {
+                        "name": "web_search",
+                        "arguments": json.dumps({"query": q}, ensure_ascii=False),
+                    },
+                })
+            return recovered_searches
+
+    m_nl_fetch = re.search(
+        r'(?:我将|接下来|准备)(?:调用|使用|发起)\s*[`\'"]?fetch_page[`\'"]?\s*(?:获取|抓取|读取)?',
+        text or "",
+        re.I
+    )
+    if m_nl_fetch:
+        urls = re.findall(r'https?://[^\s)\]>"\']+', text)
+        if urls:
+            return [{
+                "id": f"call_recovered_{round_idx}_nl_fetch_0",
+                "type": "function",
+                "function": {
+                    "name": "fetch_page",
+                    "arguments": json.dumps({"url": urls[0]}, ensure_ascii=False),
+                },
+            }]
+
     if not is_internal_plan_output(text):
         return []
 
@@ -432,6 +514,8 @@ def detect_retrieval_mismatch_disclaimer(text: str) -> bool:
         r"当前检索未能确认.{0,40}(?:无法|未能)",
         r"(?:当前|本次)检索结果与.{1,30}(?:不符|无关|脱节)",
         r"未检索到有效信息.{0,30}无法(?:提供|确认|回答)",
+        r"(?:当前|本次)?(?:环境)?(?:未启用|无法使用|没有|未提供|不支持|缺乏)?联网工具",
+        r"(?:无法|不能|没有权限)实时(?:抓取|访问|获取).{0,30}(?:代码|readme|网页|网站|内容|repository)",
     ]
     return any(re.search(p, text) for p in disclaimer_patterns)
 

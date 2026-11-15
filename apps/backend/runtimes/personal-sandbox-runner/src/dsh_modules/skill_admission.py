@@ -162,6 +162,15 @@ def admit_skill(prompt, history, files, provisional, model, policy, telemetry, d
     )
     if (not provisional.skill_id or is_pure_read) and not spreadsheet_input and not has_artifact_req and not is_doc_translation:
         provisional.source_formats = list(dict.fromkeys(Path(f).suffix.lower() for f in files))
+        if not getattr(provisional, "admission", None):
+            provisional.admission = {
+                "instruction_relation": "standalone",
+                "task_mode": "consult",
+                "output_mode": "conversation",
+                "artifact_types": [],
+                "skill_invocation": {"mode": "none", "name": "", "replace_defaults": False},
+                "requirements": [{"id": "req_direct", "quote": request[:120]}],
+            }
         return provisional
     catalog = {s['id']: s for s in skills}
     request = prompt.split('用户指令：')[-1]

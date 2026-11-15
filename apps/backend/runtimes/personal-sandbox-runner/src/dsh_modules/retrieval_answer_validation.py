@@ -62,6 +62,11 @@ def requests_title(prompt: str) -> bool:
 def assess_retrieval_answer(text: str, prompt: str) -> AnswerAssessment:
     if not text.strip():
         return AnswerAssessment("incomplete", "empty_answer")
+    from .action_protocol import is_internal_plan_output
+    if is_internal_plan_output(text):
+        return AnswerAssessment("incomplete", "internal_plan")
+    if re.search(r'(?:我将|接下来|准备|稍后|第二步|补充动作[：:])\s*(?:调用|使用|发起|进行).{0,30}(?:web_search|fetch_page|bash|read_file|工具|检索|搜索|抓取)', text, re.I):
+        return AnswerAssessment("incomplete", "dangling_plan_promise")
     if requests_title(prompt):
         return AnswerAssessment("completed", "requested_title")
     if ((re.search(r"[？?]\s*$", text) and _CLARIFICATION.search(text))
