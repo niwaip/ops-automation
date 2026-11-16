@@ -408,40 +408,15 @@ PRONOUN_PREFIX_PATTERN = re.compile(
 
 
 def resolve_contextual_query(q: str, history: Optional[List[Dict[str, Any]]]) -> str:
-    """Resolves pronouns or incomplete queries using conversation history entity."""
-    if not history:
+    """Resolves pronouns or incomplete queries using LLM Judge instead of brittle keyword regexes."""
+    if not history or not q:
         return q
-    cleaned = re.sub(
-        r'^(帮我|请|给我|带我|麻烦|协助)?\s*(查一下|查下|查询|搜索|查找|看下|看一下|看看|检索|了解一下|获取|调研|调查|分析一下|分析|评测一下|评测|研究一下|调用|查看|search|find|lookup|research|investigate)\s*',
-        '',
-        q,
-        flags=re.I
-    ).strip()
-
-    has_pronoun = bool(PRONOUN_SUB_PATTERN.search(cleaned) or PRONOUN_PREFIX_PATTERN.search(cleaned))
-    clean_topic = PRONOUN_PREFIX_PATTERN.sub('', cleaned).strip()
-
-    # 1. 若包含明确指代代词（如“关于他”、“它的评价”、“调用它的话”），判定为上下文依存查询
-    # 2. 若未包含代词，必须同时满足：属于省略主语的追问模式，且不包含独立的平台/领域词（如微博、热搜、天气等独立话题）
-    is_elliptical = (
-        ELLIPTICAL_FOLLOWUP_PATTERN.search(clean_topic) is not None
-        and INDEPENDENT_DOMAIN_OR_PLATFORM_PATTERN.search(clean_topic) is None
-    )
-
-    if has_pronoun or is_elliptical:
-        ent = extract_entity_from_history(history)
-        if ent:
-            # 避免重复追加历史实体
-            if ent.lower() in q.lower():
-                return q
-            # 若包含句中具体代词，执行就地自然语言替换
-            if PRONOUN_SUB_PATTERN.search(q):
-                return PRONOUN_SUB_PATTERN.sub(ent, q, count=1).strip()
-            # 若为句首指代词或省略追问，前置拼接实体
-            if clean_topic and (clean_topic in ent or ent in clean_topic):
-                return ent
-            return f"{ent} {clean_topic}".strip() if clean_topic else ent
-    return q
+    try:
+        from .contextual_query_judge import ContextualQueryJudge
+        return ContextualQueryJudge.resolve_query(q, history)
+    except Exception as e:
+        logger.warning("ContextualQueryJudge failed: %s, fallback to identity", e)
+        return q
 
 
 def extract_query_features(text: str) -> List[str]:

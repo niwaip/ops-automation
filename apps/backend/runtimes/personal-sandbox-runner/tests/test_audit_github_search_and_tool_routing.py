@@ -51,6 +51,40 @@ class TestAuditGithubSearchAndToolRouting(unittest.TestCase):
         self.assertIn("web_search", tool_names, "具备联网权限时应包含 web_search 工具")
         self.assertIn("fetch_page", tool_names, "具备联网权限时应包含 fetch_page 工具")
 
+    def test_tool_routing_preserves_web_tools_in_inspect_intent_when_permission_granted(self):
+        prompt = "详细查看 milind-soni/OpenMausBot —"
+        skill_res = SkillResStub(is_inspect_intent=True, admission={"output_mode": "conversation"})
+        skill_res.requires_execution = False
+        skill_res.source_formats = []
+
+        tools = select_active_tools(
+            prompt=prompt,
+            skill_res=skill_res,
+            is_search_intent=False,
+            has_web_search_permission=True,
+        )
+
+        tool_names = {t.get("function", {}).get("name") for t in tools}
+        self.assertIn("web_search", tool_names, "只读查看意图且具备联网权限时应包含 web_search 工具")
+        self.assertIn("fetch_page", tool_names, "只读查看意图且具备联网权限时应包含 fetch_page 工具")
+
+    def test_tool_routing_blocks_web_tools_when_network_forbidden(self):
+        prompt = "详细查看 milind-soni/OpenMausBot，不要联网查询"
+        skill_res = SkillResStub(is_inspect_intent=True, admission={"output_mode": "conversation"})
+        skill_res.requires_execution = False
+        skill_res.source_formats = []
+
+        tools = select_active_tools(
+            prompt=prompt,
+            skill_res=skill_res,
+            is_search_intent=False,
+            has_web_search_permission=True,
+        )
+
+        tool_names = {t.get("function", {}).get("name") for t in tools}
+        self.assertNotIn("web_search", tool_names, "用户明确禁止联网时应排除 web_search 工具")
+        self.assertNotIn("fetch_page", tool_names, "用户明确禁止联网时应排除 fetch_page 工具")
+
     def test_detect_retrieval_mismatch_disclaimer_catches_network_disabled_excuse(self):
         disclaimer = "由于当前环境未启用联网工具（无法访问 GitHub 外部网站），我无法实时抓取该 Repository 的具体代码和 README 内容。"
         self.assertTrue(
