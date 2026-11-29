@@ -1,7 +1,11 @@
 import { BadRequestException, HttpException, HttpStatus, PayloadTooLargeException } from '@nestjs/common';
 import { ArgumentsHost } from '@nestjs/common';
 import { ChatUploadExceptionFilter } from './chat-upload.filter';
-import { getChatUploadMaxFileSize, getChatAudioMaxFileSize } from './chat-upload.constants';
+import {
+  ALLOWED_CHAT_FILE_EXTENSIONS,
+  getChatUploadMaxFileSize,
+  getChatAudioMaxFileSize,
+} from './chat-upload.constants';
 
 describe('ChatUploadExceptionFilter', () => {
   let filter: ChatUploadExceptionFilter;
@@ -102,5 +106,10 @@ describe('ChatUploadConstants', () => {
   it('honors CHAT_AUDIO_MAX_FILE_SIZE_MB', () => {
     process.env.CHAT_AUDIO_MAX_FILE_SIZE_MB = '30';
     expect(getChatAudioMaxFileSize()).toBe(30 * 1024 * 1024);
+  });
+
+  it('includes .html and .htm in ALLOWED_CHAT_FILE_EXTENSIONS', () => {
+    expect(ALLOWED_CHAT_FILE_EXTENSIONS.has('.html')).toBe(true);
+    expect(ALLOWED_CHAT_FILE_EXTENSIONS.has('.htm')).toBe(true);
   });
 });

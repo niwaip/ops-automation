@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import MessageContentRenderer, { isMermaidBlock } from '@chat-web/components/MessageContentRenderer';
-import { sanitizeMermaidCode } from '@chat-web/components/MermaidBlock';
+import { sanitizeMermaidCode, getMermaidThemeConfig } from '@chat-web/components/MermaidBlock';
 
 describe('MessageContentRenderer Mermaid Diagram Rendering', () => {
   it('correctly detects mermaid blocks by class name and code patterns', () => {
@@ -48,5 +48,41 @@ describe('MessageContentRenderer Mermaid Diagram Rendering', () => {
 
     expect(html).toContain('mermaid-block-container');
     expect(html).toContain('架构与流程图 (Mermaid)');
+  });
+
+  it('renders code-block-wrapper and copy button for standard command code blocks', () => {
+    const content = '```bash\ntrivy --version\n```';
+    const html = renderToStaticMarkup(<MessageContentRenderer content={content} mode="markdown" />);
+
+    expect(html).toContain('code-block-wrapper');
+    expect(html).toContain('code-block-copy-btn');
+    expect(html).toContain('code-block-lang');
+    expect(html).toContain('bash');
+    expect(html).toContain('trivy --version');
+    expect(html).toContain('复制');
+  });
+
+  it('generates appropriate dark and light mermaid theme configurations', () => {
+    const darkConfig = getMermaidThemeConfig(true);
+    expect(darkConfig.theme).toBe('dark');
+    expect(darkConfig.themeVariables.darkMode).toBe(true);
+    expect(darkConfig.themeVariables.background).toBe('#0f172a');
+    expect(darkConfig.themeVariables.nodeTextColor).toBe('#f8fafc');
+    expect(darkConfig.themeVariables.primaryTextColor).toBe('#f8fafc');
+
+    const lightConfig = getMermaidThemeConfig(false);
+    expect(lightConfig.theme).toBe('default');
+    expect(lightConfig.themeVariables.darkMode).toBe(false);
+    expect(lightConfig.themeVariables.background).toBe('#ffffff');
+    expect(lightConfig.themeVariables.nodeTextColor).toBe('#1e293b');
+  });
+
+  it('includes high-contrast dark mode style patch and data-is-dark attribute', () => {
+    const content = '```mermaid\ngraph LR\n A --> B\n```';
+    const html = renderToStaticMarkup(<MessageContentRenderer content={content} mode="markdown" />);
+
+    expect(html).toContain('data-is-dark');
+    expect(html).toContain('.mermaid-block-container[data-is-dark="true"]');
+    expect(html).toContain('fill: #f8fafc !important');
   });
 });

@@ -35,6 +35,9 @@ class SkillRoutingResult:
     deliverables: List[str] = field(default_factory=list)
     requires_execution: bool = False
     default_rounds: int = 0
+    disclosure_steps: int = 0
+    mcp_read_only: bool = False
+    has_unloaded_sections: bool = False
     admission: Dict[str, Any] = field(default_factory=dict)
     source_formats: List[str] = field(default_factory=list)
 
@@ -61,22 +64,45 @@ from .intent_lexicon import (
 from .intent_judge import IntentJudge
 
 
-def is_text_only_request(query: str) -> bool:
-    """Detects whether user prompt explicitly requests answer strictly within chat/text and forbids physical files or script generation."""
+def is_text_only_request(query: str, intent: Optional[Dict[str, Any]] = None) -> bool:
+    """Detects whether user prompt requests answer strictly within chat/text and forbids physical files or script generation.
+
+    Prioritizes LLM as a Judge intent decision when available.
+    """
+    if not query and not intent:
+        return False
+
+    # 1. 优先遵从 LLM as a Judge 产出的任务意图裁决契约
+    if intent and isinstance(intent, dict):
+        out_mode = intent.get("output_mode")
+        art_types = intent.get("artifact_types") or []
+        if out_mode == "conversation" and not art_types:
+            return True
+        if out_mode == "artifact" or art_types:
+            return False
+
     if not query:
         return False
     lower = query.lower().strip()
 
-    # 明确要求只在聊天/正文解答且不生成文件
-    if re.search(r'(?:只|仅|直接)(?:在|通过)?(?:聊天|对话|正文|窗口)(?:中|里)?(?:输出|解答|回答|呈现|对比)', lower):
+    # 2. 明确要求只在聊天/正文解答且不生成文件
+    if re.search(r'(?:只|仅|直接)?(?:在|通过)?(?:聊天|对话|正文|窗口)(?:中|里)?(?:输出|解答|回答|呈现|对比|说明)', lower):
         if re.search(r'(?:不要|严禁|无需|不用|禁止|切勿|不)\s*(?:生成|制作|下载|导出|创建|落盘)', lower):
             return True
         if "不要生成" in lower or "不生成" in lower:
             return True
 
-    # 明确否定任何文件/脚本落盘
+    # 3. 明确否定任何文件/脚本落盘
     if re.search(r'(?:不要|严禁|无需|不用|禁止|切勿|不)\s*(?:生成|制作|下载|导出|创建|落盘)\s*(?:任何|多余的|其他的)?\s*(?:物理)?(?:文件|脚本|产物|附件)', lower):
         return True
+
+    # 4. 纯文本翻译或语言改写（无任何物理文件/文档生成诉求，且非附件格式保留）
+    if re.search(r'(?:保持格式|格式不变|原格式)', lower):
+        return False
+    if re.search(r'(?:翻译(?:的内容|内容)?(?:成|为|做|到)?|译成|译为|translate\s*(?:content\s*)?(?:to|into)?)\s*(?:日语|日文|英语|英文|中文|汉语|法文|法语|德文|德语|韩文|韩语|俄文|俄语|西文|西班牙语)', lower):
+        if not re.search(r'(?:导出|下载|保存为|生成|制作|落盘|另存为|新建|创建)\s*(?:文件|文档|表格|excel|word|pdf|ppt|pptx|docx|xlsx|html)', lower):
+            if not re.search(r'\.(?:xlsx|docx|pdf|pptx|html)\b', lower):
+                return True
 
     return False
 
@@ -90,10 +116,12 @@ from .intent_contract import (
     mask_file_references,
     extract_source_and_target_artifacts,
     has_positive_generate_action,
+    is_attachment_in_place_translation,
+    is_inquiry_or_consultation,
 )
 
 
-def check_generation_target_is_physical(lower_q: str) -> bool:
+def check_generation_target_is_physical(lower_q: str, attached_files: Optional[List[str]] = None) -> bool:
     """
     Distinguishes whether a generative action targets a physical file deliverable
     (.pdf, .docx, .xlsx, .pptx, etc.) or pure in-chat textual content (summary, outline, advice).
@@ -102,11 +130,11 @@ def check_generation_target_is_physical(lower_q: str) -> bool:
     if is_text_only_request(lower_q):
         return False
 
-    # 若未包含任何正向生成动词，绝不属于物理文件生成
-    if not has_positive_generate_action(lower_q, GENERATE_ACTION_PATTERNS):
+    # 若未包含任何正向生成动词或附件原地翻译意图，绝不属于物理文件生成
+    if not (has_positive_generate_action(lower_q, GENERATE_ACTION_PATTERNS) or is_attachment_in_place_translation(lower_q, attached_files)):
         return False
 
-    _, target_fmts, target_files = extract_source_and_target_artifacts(lower_q)
+    _, target_fmts, target_files = extract_source_and_target_artifacts(lower_q, attached_files)
     if target_files or target_fmts:
         return True
 
@@ -240,7 +268,10 @@ def resolve_file_action_intent(
         or bool(re.search(r'(?:只|仅)?(?:提取|抽取).*(?:文字|文本|内容)', masked_q))
     )
     has_summary = any(k in masked_q for k in READONLY_SUMMARY_PATTERNS)
-    has_generate = has_positive_generate_action(masked_q, GENERATE_ACTION_PATTERNS)
+    has_generate = (
+        has_positive_generate_action(masked_q, GENERATE_ACTION_PATTERNS)
+        or is_attachment_in_place_translation(lower_q, attached_files)
+    )
 
     # 4. 无正向生成动作时：只要有附件或涉及文档问答/查阅/提炼，一律天然为纯只读模式 (Read Mode)
     # 彻底告别脆弱的机械关键字枚举，对任何只读问答天然支持！
@@ -258,7 +289,7 @@ def resolve_file_action_intent(
     if has_inspect and re.search(r'(查看|看下|看一下|看看|检查|阅读|查阅|分析|浏览)\s*(?:刚才|之前|已|历史|沙箱)?\s*(生成|输出|制作|导出|新建)的?', masked_q):
         return False, True
 
-    is_physical = check_generation_target_is_physical(lower_q)
+    is_physical = check_generation_target_is_physical(lower_q, attached_files=attached_files)
     if is_physical:
         # 若同时包含输入分析与输出生成（如：“读取1.pdf生成word文档”），两者均置为 True
         return True, (has_inspect or bool(attached_files))
@@ -333,8 +364,20 @@ def extract_entity_from_history(history: Optional[List[Dict[str, Any]]]) -> Opti
                 clean_u
             ).strip()
             clean_u = re.sub(r'(并且进行分析|并进行分析|进行分析|做个分析|分析一下|分析|怎么样|评测)', '', clean_u).strip()
-            if len(clean_u) >= 2:
-                return clean_u
+            # 剥离多子句与尾部疑问/修饰短语（如"nuclei是什么，如何安装，有什么作用" -> "nuclei"）
+            segments = re.split(r'[,，\?？;；!！\n]+', clean_u)
+            first_seg = segments[0].strip() if segments else clean_u
+            first_seg_clean = re.sub(
+                r'(?:的)?(?:(?:安装|部署|配置|搭建|使用)?(?:教程|指南|文档|手册|入门|快速开始|方法|步骤)|'
+                r'是?什么|是啥|怎么用|如何用|怎么做|如何做|怎么(?:安装|部署|配置|搭建)|如何(?:安装|部署|配置|搭建)|'
+                r'有什么用|有什么作用|有哪些特点|有哪些功能|怎么写|如何写|怎么实现|如何实现|介绍一下|简介|官网|版本|优缺点|评价|对比).*',
+                '',
+                first_seg,
+                flags=re.I
+            ).strip()
+            candidate = first_seg_clean or first_seg
+            if len(candidate) >= 2:
+                return candidate
     return None
 
 
@@ -344,9 +387,22 @@ INDEPENDENT_DOMAIN_OR_PLATFORM_PATTERN = re.compile(
 )
 
 ELLIPTICAL_FOLLOWUP_PATTERN = re.compile(
-    r'^(?:怎么|怎样|如何|为什么|为何|啥时候|什么时候|哪儿|哪里|多少|几时|能不能|可不可以|可以吗|行吗)'
+    r'^(?:怎么|怎样|如何|为什么|为何|啥时候|什么时候|哪儿|哪里|多少|几时|能不能|可不可以|可以吗|行吗|用哪个|选哪个)'
     r'|^(?:安装|部署|使用|用法|教程|原理|架构|设计|评价|口碑|对比|优缺点|源码|代码|实现|官网|下载|文档|配置|参数|价格|收费|成本|作者|团队|背景|历史|版本|更新日志|changelog|license|开源协议|简介|介绍|特点|优势|劣势|细节|总结|后续|进展|报错|bug|issue|release)[呢吗呀啊\?？]?'
-    r'|.*(?:呢|吗|呀|怎么样|如何|怎么用|好不好|行不行|值不值得|怎么装|怎么配|哪里买|多少钱)[?？]?$',
+    r'|.*(?:呢|吗|呀|怎么样|如何|怎么用|好不好|行不行|值不值得|怎么装|怎么配|哪里买|多少钱|比较好|更推荐|更合适|选哪个|更优|用哪个|哪个好|怎么选|好用吗)[?？]?$',
+    re.I
+)
+
+# 句中及句首代词模式
+PRONOUN_SUB_PATTERN = re.compile(
+    r'(?<![其其])它(?![他它])'
+    r'|(?<![其其])其(?![中实次他它余])'
+    r'|(?:这个|该)(?:项目|工具|库|框架|软件|服务|方案)',
+    re.I
+)
+
+PRONOUN_PREFIX_PATTERN = re.compile(
+    r'^(?:关于他|关于她|关于它|关于其|关于这个|关于该|关于|有关|针对其|针对这个|针对|对于其|对于这个|对于该|对于|对其|对它|对这个|对该|他|她|它|其|这个|该|对方)[的]?\s*',
     re.I
 )
 
@@ -361,19 +417,11 @@ def resolve_contextual_query(q: str, history: Optional[List[Dict[str, Any]]]) ->
         q,
         flags=re.I
     ).strip()
-    has_pronoun = bool(re.search(
-        r'^(关于他|关于她|关于它|关于其|关于这个|关于该|关于|针对其|针对这个|针对|对于|对于这个|他|她|它|其|这个|该|对方)[的]?',
-        cleaned,
-        re.I
-    ))
-    clean_topic = re.sub(
-        r'^(关于他|关于她|关于它|关于其|关于这个|关于该|关于|针对其|针对这个|针对|对于|对于这个|他|她|它|其|这个|该|对方)[的]?\s*',
-        '',
-        cleaned,
-        flags=re.I
-    ).strip()
 
-    # 1. 若包含明确指代代词（如“关于他”、“它的评价”），判定为上下文依存查询
+    has_pronoun = bool(PRONOUN_SUB_PATTERN.search(cleaned) or PRONOUN_PREFIX_PATTERN.search(cleaned))
+    clean_topic = PRONOUN_PREFIX_PATTERN.sub('', cleaned).strip()
+
+    # 1. 若包含明确指代代词（如“关于他”、“它的评价”、“调用它的话”），判定为上下文依存查询
     # 2. 若未包含代词，必须同时满足：属于省略主语的追问模式，且不包含独立的平台/领域词（如微博、热搜、天气等独立话题）
     is_elliptical = (
         ELLIPTICAL_FOLLOWUP_PATTERN.search(clean_topic) is not None
@@ -384,6 +432,12 @@ def resolve_contextual_query(q: str, history: Optional[List[Dict[str, Any]]]) ->
         ent = extract_entity_from_history(history)
         if ent:
             # 避免重复追加历史实体
+            if ent.lower() in q.lower():
+                return q
+            # 若包含句中具体代词，执行就地自然语言替换
+            if PRONOUN_SUB_PATTERN.search(q):
+                return PRONOUN_SUB_PATTERN.sub(ent, q, count=1).strip()
+            # 若为句首指代词或省略追问，前置拼接实体
             if clean_topic and (clean_topic in ent or ent in clean_topic):
                 return ent
             return f"{ent} {clean_topic}".strip() if clean_topic else ent
@@ -425,6 +479,9 @@ class SemanticSkillMatcher:
             triggers = [t.lower() for t in s.get('triggers', []) if len(t) >= 2]
             aliases = [a.lower() for a in s.get('aliases', []) if len(a) >= 2]
             desc_text = s.get('description', '')
+            if s.get('source') == 'mcp':
+                from .mcp_affinity import routing_description
+                desc_text = routing_description(s)
             pos_desc = desc_text.split('不要用于', 1)[0].split('not for', 1)[0]
             desc_features = [f for f in extract_query_features(pos_desc) if f not in GENERIC_VERBS and f not in STOP_WORDS]
             neg_features = []
@@ -443,6 +500,9 @@ class SemanticSkillMatcher:
                 'aliases': aliases,
                 'desc_features': set(desc_features),
                 'neg_features': set(neg_features),
+                'deliverables': s.get('deliverables') or [],
+                'mode': s.get('mode'),
+                'requires_execution': s.get('requires_execution', False),
                 'meta': s
             }
 
@@ -490,6 +550,12 @@ class SemanticSkillMatcher:
             if desc_score > 0:
                 score += desc_score
                 reasons.append(f'desc_terms({desc_score:.1f})')
+            if data['meta'].get('source') == 'mcp':
+                from .mcp_affinity import capability_phrase_score
+                phrase_score, phrase = capability_phrase_score(query, data['description'])
+                if phrase_score:
+                    score += phrase_score
+                    reasons.append(f'mcp_capability:{phrase}(+{phrase_score:.1f})')
 
             # 4. Anti-overtriggering / Boundary Check
             if data['neg_features']:
@@ -498,8 +564,10 @@ class SemanticSkillMatcher:
                     score *= 0.25
                     reasons.append(f'boundary_penalty({neg_matches})')
 
-            # 5. Text-Only Request Suppression for Physical Document Skills
-            if is_text_only_request(lower_q):
+            # 5. Text-Only Request or Inquiry Suppression for Physical Document/Prototype Skills
+            is_inquiry = is_inquiry_or_consultation(lower_q)
+            is_text_only = is_text_only_request(lower_q)
+            if is_text_only or is_inquiry:
                 is_md_table = bool(re.search(r'markdown\s*(?:对比)?表格|md\s*(?:对比)?表格', lower_q)) and not any(k in lower_q for k in [".xlsx", ".xls", "excel", "附件"])
                 has_spreadsheet_analysis = s_id == "xlsx" and not is_md_table and (
                     any(k in lower_q for k in [".xlsx", ".xls", ".csv", "工作簿", "excel", "附件"])
@@ -513,7 +581,7 @@ class SemanticSkillMatcher:
                 )
                 if not has_spreadsheet_analysis and is_physical:
                     score = 0.0
-                    reasons = ['text_only_suppressed']
+                    reasons = ['inquiry_suppressed' if is_inquiry else 'text_only_suppressed']
 
             # 6. Explicit User Negation for Skill (e.g. 不要生成PPT/HTML)
             is_skill_negated = any(
@@ -570,6 +638,10 @@ class SkillRouter:
         matching_skill = next((s for s in all_skills if s.get("id") == result.skill_id or s.get("name") == result.skill_id), None)
 
         if matching_skill:
+            result.disclosure_steps = min(3, max(0, int(matching_skill.get('disclosure_steps', 0))))
+            result.mcp_read_only = matching_skill.get('source') == 'mcp' and matching_skill.get('read_only') is True
+            if matching_skill.get('source') == 'mcp' and matching_skill.get('read_only') and not result.is_generate_intent:
+                result.is_inspect_intent = True
             s_mode = (matching_skill.get("mode") or "").lower()
             s_category = (matching_skill.get("category") or "").lower()
             s_tags = set(str(t).lower() for t in (matching_skill.get("tags") or []))
@@ -634,6 +706,10 @@ class SkillRouter:
                     result.deliverables = []
                     result.requires_execution = True
                     result.default_rounds = 1
+                elif s.get('source') == 'mcp' and result.disclosure_steps and not result.is_generate_intent:
+                    result.deliverables = []
+                    result.requires_execution = False
+                    result.default_rounds = min(12, max(6, skill_rounds))
                 elif is_text_only_request(lower_query):
                     result.deliverables = []
                     result.requires_execution = False
@@ -669,7 +745,8 @@ class SkillRouter:
         reasons_info = f" (亲和度得分: {result.affinity_score:.1f})" if result.affinity_score > 0 else ""
         print(f"🎯 [Skill Router] {'采用' if load_skill_context else '候选'}: {result.skill_id}{reasons_info}", flush=True)
         if load_skill_context:
-            result.skill_context = read_skill(result.skill_id, prompt=effective_query)
+            result.skill_context = read_skill(result.skill_id, prompt=effective_query) or ""
+            result.has_unloaded_sections = "【可用未展开章节" in result.skill_context
 
     @classmethod
     def _try_fast_path(
@@ -680,21 +757,26 @@ class SkillRouter:
         load_skill_context: bool
     ) -> Optional[SkillRoutingResult]:
         """Fast-Path Router (< 1ms): Instantly resolves explicit slash commands without latency."""
-        if not lower_query.startswith("/"):
+        if not lower_query.startswith(("/", "／")):
             return None
 
-        parts = lower_query.split()
-        cmd = parts[0][1:]
+        parts = lower_query.lstrip("/／").split()
+        if not parts:
+            return None
+        cmd = parts[0]
         result = SkillRoutingResult()
 
-        if cmd in SLASH_ALIASES:
+        all_skills = available_skills or get_available_skills()
+        # 1. 优先通过已加载技能的 id 与 aliases 动态查找
+        for s in all_skills:
+            s_aliases = [a.lower() for a in s.get("aliases", [])]
+            if s.get("id", "").lower() == cmd or cmd in s_aliases:
+                result.skill_id = s["id"]
+                break
+
+        # 2. 兜底查通用别名映射（向后兼容）
+        if not result.skill_id and cmd in SLASH_ALIASES:
             result.skill_id = SLASH_ALIASES[cmd]
-        else:
-            all_skills = available_skills or get_available_skills()
-            for s in all_skills:
-                if s["id"].lower() == cmd or cmd in [a.lower() for a in s.get("aliases", [])]:
-                    result.skill_id = s["id"]
-                    break
 
         if cmd == "search":
             result.is_search_intent = True
@@ -779,6 +861,9 @@ class SkillRouter:
         # 4. 探测全网实时检索与最新动态意图（开放域外部资讯/大宗商品原料价格/开源生态/最新发布/会议展会时间，而非本地工作区）
         is_asking_local = any(loc in lower_query for loc in LOCAL_DISAMBIGUATION) or bool(attached_files)
         is_cues_match = any(cue in lower_query for cue in SEARCH_CUES)
+        explicit_web = bool(re.search(
+            r'联网|上网|全网|网络.{0,4}(?:搜索|检索|查询)|(?:搜索|检索).{0,12}(?:最新|实时|新闻|网站|网页)',
+            lower_query)) and not is_network_search_forbidden(lower_query)
 
         # 开放域技术/生态/开源项目组件问答探测（如 "xxx 有哪些插件", "xxx 支持哪些模型", "xxx 生态"）
         is_tech_ecosystem_inquiry = bool(
@@ -791,7 +876,12 @@ class SkillRouter:
             re.search(r'https?://[^\s]+|github\.com/[a-zA-Z0-9_\-]+/[a-zA-Z0-9_\-]+|github\s*[-–—:]\s*[a-zA-Z0-9_\-]+/[a-zA-Z0-9_\-]+', lower_query)
         )
 
-        result.is_search_intent = (is_cues_match or is_tech_ecosystem_inquiry or is_external_url_or_repo) and not is_asking_local
+        result.is_search_intent = explicit_web or (
+            (is_cues_match or is_tech_ecosystem_inquiry or is_external_url_or_repo) and not is_asking_local)
+
+        if is_text_only_request(lower_query) and not explicit_web:
+            result.is_search_intent = False
+            result.is_research_intent = False
 
         if is_network_search_forbidden(lower_query):
             result.is_search_intent = False
@@ -827,41 +917,13 @@ class SkillRouter:
         # 若涉及本地附件/文件查看或查阅总结，绝不能被误判为开放域检索或通用安装指南
         if is_asking_local and (is_insp or any(k in lower_query for k in CONTENT_QUERY_PATTERNS) or any(k in lower_query for k in READONLY_SUMMARY_PATTERNS)):
             result.is_guide_intent = False
-            result.is_search_intent = False
+            result.is_search_intent = explicit_web
             is_insp = True
 
-        if result.is_guide_intent or result.is_search_intent:
+        if result.is_guide_intent or (result.is_search_intent and not is_asking_local):
             result.is_inspect_intent = False
         else:
             result.is_inspect_intent = is_insp
-
-        # 5. 显式 Slash 命令优先匹配（确定性 100%）
-        if lower_query.startswith("/"):
-            parts = lower_query.split()
-            cmd = parts[0][1:]
-            slash_aliases = {
-                "ppt": "guizang-ppt",
-                "slides": "guizang-ppt",
-                "image": "image-gen",
-                "draw": "image-gen",
-                "pdf": "pdf",
-                "excel": "xlsx",
-                "table": "xlsx",
-                "word": "docx",
-                "doc": "docx",
-                "research": "research",
-                "last30days": "research",
-                "design": "frontend-design",
-                "ui": "frontend-design",
-            }
-            if cmd in slash_aliases:
-                result.skill_id = slash_aliases[cmd]
-            else:
-                all_skills = available_skills or get_available_skills()
-                for s in all_skills:
-                    if s["id"].lower() == cmd or cmd in [a.lower() for a in s.get("aliases", [])]:
-                        result.skill_id = s["id"]
-                        break
 
         # A single-page report defaults to a web document unless the user names
         # another physical format. This also makes short contextual follow-ups

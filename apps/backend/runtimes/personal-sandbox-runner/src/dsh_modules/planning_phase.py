@@ -109,7 +109,7 @@ def is_fast_path_task(prompt: str, skill_res: Any) -> bool:
 def is_fact_retrieval_planning_needed(
     prompt: str,
     skill_res: Any,
-    has_web_search_permission: bool,
+    has_web_search_permission: bool = True,
     session_files: Optional[List[str]] = None,
     search_context: str = "",
 ) -> bool:
@@ -131,6 +131,13 @@ def is_fact_retrieval_planning_needed(
     if getattr(skill_res, "is_guide_intent", False):
         return False
 
+    admission = getattr(skill_res, "admission", None) or {}
+    from .skill_router import is_text_only_request
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
+    if is_conv_mode and not is_search:
+        return False
+
     p = (prompt or "").lower().strip()
     if not p:
         return False
@@ -139,20 +146,24 @@ def is_fact_retrieval_planning_needed(
     if any(loc in p for loc in ["工作区", "当前目录", "本地文件", "已上传", "沙箱目录"]):
         return False
 
+    # 载荷隔离：剥离待处理正文（如 【...】、代码块 ```...```），仅基于用户真实指令动作判定事实检索需求
+    instruction_only = re.sub(r'【[^】]*】', ' ', p)
+    instruction_only = re.sub(r'```[\s\S]*?```', ' ', instruction_only)
+    eval_p = instruction_only.strip() or p
+
     temporal_or_dynamic_cues = [
-        "今天", "今日", "最新", "近期", "最近", "实时", "当前", "今年", "本周", "本月",
-        "动态", "赛程", "赛事", "比赛", "热点", "热搜", "行情", "资讯", "新闻", "发布",
-        "价格", "汇率", "票房", "排名", "名单", "日程", "开幕", "闭幕", "上映"
+        "今天", "今日", "最新", "近期", "最近", "实时", "今年", "本周", "本月",
+        "动态", "赛程", "赛事", "比赛", "热点", "热搜", "行情", "资讯", "新闻",
+        "汇率", "票房", "开幕", "闭幕", "上映"
     ]
     query_action_cues = [
         "查一下", "搜索", "查下", "搜一下", "了解一下", "有哪些最新", "现在", "目前", "什么时候"
     ]
 
-    has_temporal = any(cue in p for cue in temporal_or_dynamic_cues) or bool(re.search(r'\b20\d\d\b|\d{4}年', p))
-    has_action = any(cue in p for cue in query_action_cues)
-    is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
+    has_temporal = any(cue in eval_p for cue in temporal_or_dynamic_cues)
+    has_action = any(cue in eval_p for cue in query_action_cues)
 
-    return bool(has_temporal or has_action or is_search)
+    return bool(is_search or (has_temporal and has_action) or (has_action and any(k in eval_p for k in ["最新", "实时"])))
 
 
 def should_run_planning_phase(
@@ -168,7 +179,19 @@ def should_run_planning_phase(
     Returns:
         (should_plan: bool, is_deliverable_task: bool)
     """
+    from .pdf_translation_workflow import fixed_translation
+    from .pptx_workflow import fixed_pptx_translation
+    if (fixed_translation(prompt, session_files, getattr(skill_res, 'deliverables', None))
+            or fixed_pptx_translation(prompt, session_files, getattr(skill_res, 'deliverables', None))):
+        return False, bool(getattr(skill_res, 'requires_execution', False))
     if not getattr(policy, "thinking", False):
+        return False, False
+
+    admission = getattr(skill_res, "admission", None) or {}
+    from .skill_router import is_text_only_request
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
+    if is_conv_mode and not is_search:
         return False, False
 
     is_deliverable_task = bool(
@@ -189,7 +212,7 @@ def should_run_planning_phase(
     return is_fact_needed, False
 
 
-def build_deliverable_execution_instruction(skill_res: Any) -> str:
+def build_deliverable_execution_instruction(skill_res: Any, prompt: str = "") -> str:
     """Builds appropriate execution instruction based on skill and deliverables."""
     delivs = getattr(skill_res, "deliverables", None) or []
     named_targets = [d for d in delivs if not d.startswith(".") and d.lower() != "dockerfile"]
@@ -243,12 +266,29 @@ def build_deliverable_execution_instruction(skill_res: Any) -> str:
             "⚠️ 严禁仅输出口头文字！必须逐项调用工具完成全部目标材料的物理文件落盘！"
         )
 
-    if getattr(skill_res, "is_docx_intent", False) or (
-        getattr(skill_res, "deliverables", None) and any(ext.lower() == ".docx" for ext in skill_res.deliverables)
+    if getattr(skill_res, "skill_id", None) == "docx" or getattr(skill_res, "is_docx_intent", False) or (
+        getattr(skill_res, "deliverables", None) and any(ext.lower().endswith(".docx") for ext in skill_res.deliverables)
     ):
         target_fn = next((d for d in (skill_res.deliverables or []) if d.lower().endswith(".docx")), "document.docx")
         if not target_fn.startswith("/workspace/"):
             target_fn = f"/workspace/{target_fn}"
+        is_translate_task = bool(re.search(r'翻译|日文版|日语版|英文版|本地化|多语言|保持格式|格式不变', prompt or ""))
+        if is_translate_task:
+            target_lang = "ja-JP"
+            p_lower = (prompt or "").lower()
+            if any(k in p_lower for k in ["英语", "英文", "en-us"]):
+                target_lang = "en-US"
+            elif any(k in p_lower for k in ["中文", "汉语", "zh-cn"]):
+                target_lang = "zh-CN"
+            return (
+                "【执行与高保真 Word 翻译落盘阶段】：方案规划已完成。请严格按照上述规划方案实施落盘。\n"
+                "⚠️ 核心硬性红线：严禁使用 python-docx 从头新建文档；严禁手写脚本提取段落！\n"
+                "落盘方式：必须调用 `bash` 工具执行沙箱内置的高性能 OOXML Word 翻译工具：\n"
+                f"【推荐一键全自动命令】：`python3 /opt/dsh/skills/docx/scripts/ooxml_docx_translate.py auto \"<原始输入文件>.docx\" \"{target_fn}\" --lang {target_lang}`\n"
+                "（该命令会自动完成高保真本地化，100% 保持文档版式架构、页面边距、表格与动态页脚，一步闭环完成落盘）；\n"
+                "最终回复规范：面向用户提供精炼友好的商务交付汇报（篇幅控制在 200~300 字以内），采用标准四段式结构（## ✅ 任务完成标题、### 📋 主要处理内容、### 📦 交付成果物、### 💡 提示与使用建议）；严禁输出枯燥的“关键术语对照字典”，严禁在回复中暴露“OOXML”、“XML级注入”、“Runs整合”或内部项数统计等工程黑话，严禁向用户暴露 `/workspace/` 内部路径！\n"
+                "⚠️ 第一步必须实际调用 bash 工具执行上述翻译命令完成物理文件落盘！严禁仅输出口头文字！"
+            )
         is_followup = (getattr(skill_res, "admission", None) or {}).get("instruction_relation") == "followup"
         content_source_hint = (
             "【正文内容来源】：本轮任务是对前序对话讨论成果/助手回答的固化与导出（followup）。请直接梳理并提取上轮对话中已形成的详细结论、分析报告或功能要点作为 Markdown 正文，严禁脱离历史对话凭空编写不相干的教程！\n"
@@ -260,15 +300,44 @@ def build_deliverable_execution_instruction(skill_res: Any) -> str:
             f"落盘方式：优先直接调用 `render_docx` 工具（传入 markdown 正文及目标 output_path='{target_fn}'，由底层引擎自动完成企业级版式渲染、自适应表格、提示框排版与生成预览图）。\n"
             "⚠️ 严禁仅输出‘已存在’、‘已保存’等口头文字！必须实际调用 render_docx 工具完成物理文件落盘！"
         )
-    elif getattr(skill_res, "is_office_intent", False) and (
-        getattr(skill_res, "deliverables", None) and any(ext.lower() == ".xlsx" for ext in skill_res.deliverables)
+    elif getattr(skill_res, "skill_id", None) == "xlsx" or (
+        getattr(skill_res, "is_office_intent", False) and getattr(skill_res, "skill_id", None) not in ["pdf", "pptx", "docx"]
+    ) or (
+        getattr(skill_res, "deliverables", None) and any(ext.lower().endswith(".xlsx") for ext in skill_res.deliverables)
     ):
+        is_translate_task = bool(re.search(r'翻译|日文版|日语版|英文版|本地化|多语言|保持格式|格式不变', prompt or ""))
+        if is_translate_task:
+            target_fn = next((d for d in (skill_res.deliverables or []) if d.lower().endswith(".xlsx")), "document.xlsx")
+            if not target_fn.startswith("/workspace/"):
+                target_fn = f"/workspace/{target_fn}"
+            target_lang = "zh-CN"
+            p_lower = (prompt or "").lower()
+            if any(k in p_lower for k in ["日语", "日文", "ja-jp"]):
+                target_lang = "ja-JP"
+            elif any(k in p_lower for k in ["英语", "英文", "en-us"]):
+                target_lang = "en-US"
+            return (
+                "【执行与高保真表格翻译落盘阶段】：方案规划已完成。请严格按照上述规划方案实施落盘。\n"
+                "⚠️ 核心硬性红线：严禁使用 openpyxl 编写 Python 脚本；严禁手写循环提取单元格！\n"
+                "落盘方式：必须调用 `bash` 工具执行沙箱内置的高性能 OOXML 表格翻译工具：\n"
+                f"【推荐一键全自动命令】：`python3 /opt/dsh/skills/xlsx/scripts/ooxml_xlsx_translate.py auto \"<原始输入文件>.xlsx\" \"{target_fn}\" --lang {target_lang}`\n"
+                "（该命令会自动完成高保真本地化，100% 完整保留数据验证下拉框、条件格式与公式，一步闭环完成落盘）；\n"
+                "最终回复规范：面向用户提供精炼友好的商务交付汇报（篇幅控制在 200~300 字以内），采用标准四段式结构（## ✅ 任务完成标题、### 📋 主要处理内容、### 📦 交付成果物、### 💡 提示与使用建议）；严禁输出枯燥的“关键术语对照字典”，严禁在回复中暴露“OOXML”、“XML级注入”、“LibreOffice”或内部项数统计等工程黑话，严禁向用户暴露 `/workspace/` 内部路径！\n"
+                "⚠️ 第一步必须实际调用 bash 工具执行上述翻译命令完成物理文件落盘！严禁仅输出口头文字！"
+            )
         return (
             "【执行与代码落盘阶段】：方案规划已完成。请严格按照上述规划方案实施落盘。\n"
             "落盘方式：调用 `bash` 工具运行 Python 脚本（使用 openpyxl 库创建并排版表格，保存至 `/workspace/<文件名>.xlsx`）。\n"
             "⚠️ 严禁仅输出口头文字！必须实际调用 bash 工具执行 Python 脚本完成物理文件落盘！"
         )
-    elif getattr(skill_res, "deliverables", None) and any(ext.lower() == ".pdf" for ext in skill_res.deliverables):
+    elif getattr(skill_res, "skill_id", None) == "pdf" or (
+        getattr(skill_res, "deliverables", None) and any(ext.lower().endswith(".pdf") or ext.lower() == ".pdf" for ext in skill_res.deliverables)
+    ):
+        is_translate_task = bool(re.search(r'翻译|日文版|日语版|英文版|中文版|本地化|多语言|保持格式|格式不变|原格式', prompt or ""))
+        if is_translate_task:
+            from .pdf_prompt import pdf_execution_guidance
+            return '【执行与高保真 PDF 翻译落盘阶段】\n' + pdf_execution_guidance(prompt, ['bash'])
+
         return (
             "【执行与代码落盘阶段】：方案规划已完成。请严格按照上述规划方案实施落盘。\n"
             "落盘方式：调用 `render_pdf` 工具（直接传入 markdown 正文及目标 output_path，保存至 `/workspace/`）。\n"
@@ -281,7 +350,21 @@ def build_deliverable_execution_instruction(skill_res: Any) -> str:
     elif getattr(skill_res, "skill_id", None) == "pptx" or (
         getattr(skill_res, "deliverables", None) and any(ext.lower().endswith(".pptx") for ext in skill_res.deliverables)
     ):
+        from .pptx_workflow import pptx_translation_command_hint, PPTX_IN_PLACE_TRANSLATION_CUE_RE
         target_fn = next((d for d in skill_res.deliverables if d.lower().endswith(".pptx")), "presentation.pptx")
+        is_translate_task = bool(PPTX_IN_PLACE_TRANSLATION_CUE_RE.search(prompt or ""))
+        if is_translate_task:
+            lang_flag, font_flag = pptx_translation_command_hint(prompt)
+            return (
+                "【执行与高保真翻译落盘阶段】：方案规划已完成。请严格按照上述规划方案实施落盘。\n"
+                "⚠️ 核心硬性红线：严禁从空白重绘画布；严禁模型在对话或脚本中手写长字典！\n"
+                "落盘方式：必须调用 `bash` 工具执行沙箱内置的高性能 OOXML 翻译工具：\n"
+                f"【推荐一键全自动命令】：`python3 /opt/dsh/skills/pptx/scripts/ooxml_translate.py auto \"<原始输入文件>.pptx\" \"/workspace/{target_fn}\" --lang {lang_flag} --font '{font_flag}'`\n"
+                "（该命令会自动完成解包、并发批量翻译与版面自适应打包，一步闭环）；\n"
+                f"若需分步执行：`unpack` -> `translate <in.json> <out.json> --lang {lang_flag}` -> `pack`。\n"
+                "4. 最终回复规范：面向最终业务用户提供极简精悍的商务交付汇报（篇幅严格控制在 250~350 字以内），采用标准四段式结构（## ✅ 任务完成标题、### 📋 主要处理内容、### 📦 交付成果物、### 💡 提示与使用建议）；严禁长篇大论罗列每页流水账，严禁输出枯燥的“关键术语对照字典”，严禁向用户堆砌 CLI 参数、测试暗语与 `/workspace/` 内部路径！\n"
+                "⚠️ 第一步必须实际调用 bash 工具执行上述翻译命令完成物理文件落盘！严禁仅输出口头文字！"
+            )
         return (
             "【执行与代码落盘阶段】：方案规划已完成。请严格按照上述规划方案实施落盘。\n"
             f"落盘方式：立即调用 `bash` 工具运行 Python 脚本生成目标演示文稿（使用 python-pptx 库排版并保存至 `/workspace/{target_fn}`）。\n"
@@ -358,20 +441,20 @@ def run_planning_phase(
                 "1. 深入分析用户目标、页面/内容结构、排版与视觉设计规范。\n"
                 "2. 若涉及外部开源项目、未知技术组件、最新库/API 或特定插件生态，你可以调用 `web_search` 与 `fetch_page` 检索一手技术事实与官方依据（本阶段仅开放只读网络检索，严禁且不支持写文件或执行命令工具）。\n"
                 "3. 给出详细的实现与落盘规划（包括功能模块划分、代码逻辑与目标落盘文件路径，如根据用户交付需求规划目标文件 `/workspace/<文件名>.<扩展名>`）。\n"
-                "4. 输出清晰详尽的规划方案。本阶段仅负责思考与架构规划，规划完成后系统将切换至执行与代码落盘阶段。"
+                "4. 输出清晰详尽的规划方案。本阶段仅负责思考与架构规划，规划完成后系统将切换至执行与代码落盘阶段。严禁在规划末尾向用户询问“是否确认/是否进入执行”，执行阶段会自动开始。"
             )
         else:
             planning_instruction = (
                 "【规划阶段任务】：请针对用户的需求与交付物目标进行深入思考与方案规划。\n"
                 "1. 深入分析用户目标，充分结合会话中已有的有效数据与附件内容，规划页面/内容结构、排版与视觉设计规范。\n"
                 "2. 给出详细的实现与落盘规划（包括功能模块划分、数据呈现、核心卡片/表格与目标落盘文件路径，如 `/workspace/<文件名>.<扩展名>`）。\n"
-                "3. 输出清晰详尽的规划方案。本阶段仅负责思考与架构规划，规划完成后系统将切换至执行与代码落盘阶段。"
+                "3. 输出清晰详尽的规划方案。本阶段仅负责思考与架构规划，规划完成后系统将切换至执行与代码落盘阶段。严禁在规划末尾向用户询问“是否确认/是否进入执行”，执行阶段会自动开始。"
             )
     else:
         planning_instruction = (
             "【事实调研与规划阶段任务】：请针对用户的咨询与事实调研需求进行深入思考与信息搜集规划。\n"
             "1. 明确用户问题中的关键要素（时效性、实体、具体诉求）。\n"
-            "2. 若涉及当前日期、最新赛程、实时热点、外部技术组件或动态事实，你必须主动调用 `web_search` 与 `fetch_page` 检索第一手客观事实与实时数据（严禁在未尝试搜索前直接断言无法获取实时数据）。\n"
+            "2. 仅当用户明确要求获取未知外部事实、实时动态或上下文缺失关键客观依据时，按需调用 `web_search` 与 `fetch_page` 检索一手依据。若已有上下文已充分自包含，严禁发起无谓的网络检索。\n"
             "3. 梳理检索到的事实要点，提炼核心结论与结构化回复大纲（本阶段纯信息梳理，无需落盘任何物理文件）。\n"
             "4. 本阶段完成事实检索与规划后，系统将切换至最终回答呈现阶段。"
         )

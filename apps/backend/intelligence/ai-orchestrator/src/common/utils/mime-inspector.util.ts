@@ -300,9 +300,9 @@ export function inspectBinaryMimeType(
     return { mimeType: 'audio/flac', category: 'audio', extension: ext || '.flac' };
   }
 
-  // 3. Text-based files (json, csv, txt, md, log, sql, code, configs, Dockerfile)
+  // 3. Text-based files (json, csv, txt, md, html, log, sql, code, configs, Dockerfile)
   const allowedTextExts = new Set([
-    '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml',
+    '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.html', '.htm',
     '.log', '.sql', '.sh', '.bash', '.zsh', '.py', '.js', '.ts', '.tsx', '.jsx',
     '.yaml', '.yml', '.conf', '.ini', '.env', '.toml', '.properties',
   ]);
@@ -317,8 +317,8 @@ export function inspectBinaryMimeType(
     }
 
     const textHead = buffer.subarray(0, Math.min(buffer.length, 2048)).toString('utf-8');
-    // Block active script tags in general documents, but allow technical/code files
-    const isCodeOrLog = ['.log', '.sql', '.sh', '.bash', '.zsh', '.py', '.js', '.ts', '.tsx', '.jsx', '.yaml', '.yml', '.conf', '.ini', '.env', '.toml', '.properties'].includes(ext) || isDockerfile;
+    // Block active script tags in plain documents, while allowing web/code sources (downloaded via sandboxed attachment)
+    const isCodeOrLog = ['.html', '.htm', '.log', '.sql', '.sh', '.bash', '.zsh', '.py', '.js', '.ts', '.tsx', '.jsx', '.yaml', '.yml', '.conf', '.ini', '.env', '.toml', '.properties'].includes(ext) || isDockerfile;
     if (!isCodeOrLog && (/<script\b[^>]*>/i.test(textHead) || /javascript:/i.test(textHead))) {
       throw new BadRequestException(`File ${declaredFilename} contains dangerous active script tags`);
     }
@@ -330,6 +330,8 @@ export function inspectBinaryMimeType(
       '.tsv': 'text/tab-separated-values',
       '.md': 'text/markdown',
       '.txt': 'text/plain',
+      '.html': 'text/html',
+      '.htm': 'text/html',
       '.log': 'text/plain',
       '.sql': 'application/sql',
       '.sh': 'text/x-shellscript',

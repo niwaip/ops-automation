@@ -261,12 +261,14 @@ def detect_passive_deflection(text: str) -> bool:
     if not text:
         return False
     deflection_patterns = [
-        r"请(?:您)?提供(?:更多|更详细|具体)?(?:的)?(?:链接|说明|上下文|信息)",
+        r"(?:如果|若)?(?:你|您)?(?:能)?请?(?:提供|补充)(?:更多|更详细|具体|相关)?(?:的)?(?:链接|说明|上下文|信息|源码|文档|路径)",
         r"(?:如果|若)(?:你|您)指的是某个具体(?:的)?(?:开源项目|仓库|项目|工具)",
-        r"请(?:给出|发一下|提供)(?:具体)?(?:的)?(?:链接|网址|url)",
+        r"请(?:给出|发一下|提供|补充)(?:具体|相关)?(?:的)?(?:链接|网址|url|源码|文档|路径)",
         r"无法确定(?:具体)?指(?:的)?是哪",
         r"请补充更多(?:的)?(?:上下文|信息|背景)",
         r"请告知更多上下文",
+        r"(?:当前|处于|在)(?:受限的)?(?:非联网|无法联网|离线)环境",
+        r"无法直接检索其官方",
     ]
     return any(re.search(p, text) for p in deflection_patterns)
 
@@ -721,7 +723,6 @@ def materialize_in_loop_deliverables(
             )
             if outbound_payload not in outbound_files:
                 outbound_files.append(outbound_payload)
-            executed_calls_history.append("bash")
             print(
                 f"✨ [Harness Deliverable Compiler] 检测到模型在正文中输出了生成脚本，已自动安全执行落盘: {script_artifact_path}",
                 flush=True,
@@ -744,7 +745,6 @@ def materialize_in_loop_deliverables(
             )
             if outbound_payload not in outbound_files:
                 outbound_files.append(outbound_payload)
-            executed_calls_history.append("bash")
 
     if not is_text_only_request(last_user_prompt):
         tech_artifacts_mid = materialize_config_or_code_deliverable(

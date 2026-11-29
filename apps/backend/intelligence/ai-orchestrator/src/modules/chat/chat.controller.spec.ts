@@ -282,4 +282,34 @@ describe('ChatController - slash commands persistence', () => {
     expect(chatConversationService.persistConversation).not.toHaveBeenCalled();
     expect(res.response).toContain('已为你开启全新会话');
   });
+
+  it('serves uploaded .html files with sandbox CSP and attachment disposition to prevent stored XSS', async () => {
+    const htmlBuf = Buffer.from('<!DOCTYPE html><html><script>alert(1)</script></html>', 'utf-8');
+    chatMediaService.getUploadedFile = jest.fn().mockResolvedValue({
+      buffer: htmlBuf,
+      mimeType: 'text/html',
+      fileName: 'deck.html',
+      size: htmlBuf.length,
+    });
+    const res: any = {
+      setHeader: jest.fn(),
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      end: jest.fn(),
+    };
+
+    await controller.serveUploadedFile(
+      'file-html-1',
+      { headers: { authorization: 'Bearer test-token' }, query: {} } as any,
+      res
+    );
+
+    expect(res.setHeader).toHaveBeenCalledWith('Content-Security-Policy', "default-src 'none'; sandbox");
+    expect(res.setHeader).toHaveBeenCalledWith('X-Content-Type-Options', 'nosniff');
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      expect.stringContaining('attachment; filename="deck.html"')
+    );
+    expect(res.end).toHaveBeenCalledWith(htmlBuf);
+  });
 });
