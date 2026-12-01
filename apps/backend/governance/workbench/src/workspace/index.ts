@@ -3,6 +3,7 @@ export * from './workspace.service';
 export * from './workspace.controller';
 export * from './workspace-note.service';
 export * from './workspace-content-indexer.service';
+export * from './workspace-search.service';
 export * from './workspace-digest.service';
 export * from './dto/workspace.dto';
 export * from './storage/local-disk-storage.service';

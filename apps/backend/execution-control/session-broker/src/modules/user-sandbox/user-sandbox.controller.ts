@@ -207,6 +207,7 @@ export class UserSandboxController {
     return this.userSandboxService.runHarness(dto.userId, dto.prompt, {
       webSearch: dto.webSearch,
       research: dto.research,
+      knowledge: dto.knowledge,
       model: dto.model,
       sessionId: dto.sessionId,
       history: dto.history,
@@ -272,6 +273,7 @@ export class UserSandboxController {
       const result = await this.userSandboxService.runHarness(dto.userId, dto.prompt, {
         webSearch: dto.webSearch,
         research: dto.research,
+        knowledge: dto.knowledge,
         model: dto.model,
         modelDisplayName: dto.modelDisplayName,
         sessionId: dto.sessionId,

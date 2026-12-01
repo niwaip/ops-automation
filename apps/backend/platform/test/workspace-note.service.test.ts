@@ -495,5 +495,70 @@ describe('WorkspaceNoteService', () => {
     expect(createdFolderNames).not.toContain(baseName);
     expect(createdFolderNames.some((n) => new RegExp(`^${baseName}_\\d{6}$`).test(n))).toBe(true);
   });
+
+  it('should construct topic boundary prompt and refine multi-turn conversation into consolidated topic note', async () => {
+    let sentPrompt = '';
+    (axios.post as jest.Mock).mockImplementation((url: string, body: any) => {
+      sentPrompt = body?.message || '';
+      return Promise.resolve({
+        data: {
+          response: JSON.stringify({
+            folderName: '20261116_技术评估_EgoLite跨平台特性分析',
+            title: 'Ego Lite 架构原理与跨平台兼容性报告',
+            topicSummaryScope: '汇总关于 Ego Lite 浏览器架构、对比测评及 Ubuntu 兼容性的多轮探讨',
+            tags: ['EgoLite', 'Ubuntu', '无头浏览器', 'Playwright'],
+            summary: '全面梳理了 Ego Lite 的轻量级设计理念与跨平台支持现状。',
+            refinedContent: '## 1. 架构原理\nEgo Lite 专为 AI Agent 打造...\n\n## 2. 操作系统兼容性\n目前仅支持 macOS 与 Windows。',
+            artifactsDescription: [],
+          }),
+        },
+      });
+    });
+
+    mockPrisma.workspaceNode.findUnique.mockResolvedValue({ id: 'folder-ego' });
+    mockPrisma.workspaceNode.findFirst.mockResolvedValue(null);
+    mockPrisma.workspaceNode.update.mockResolvedValue({});
+
+    await aiHelper.refineFolderAndNoteWithAi({
+      folderNodeId: 'folder-ego',
+      baseFolderId: 'base-saved-dir',
+      currentFolderName: '20261116_技术评估_EgoLite兼容性',
+      noteNodeId: 'note-ego-1',
+      noteStorageKey: 'personal/ws-1/note-ego-1.md',
+      currentNoteFileName: 'test.md',
+      dto: {
+        title: 'Ego Lite 兼容性',
+        content: '根据搜索结果，Ego Lite 暂不支持 Ubuntu...',
+        userQuery: '支持ubuntu系统吗？无头浏览器比如',
+        sessionId: 'chat-session-ego',
+        targetMessageId: 'msg-ego-b2',
+        contextMessages: [
+          { id: 'msg-env-a1', role: 'user', content: '如何配置 Redis 哨兵集群？' },
+          { id: 'msg-env-a2', role: 'assistant', content: '配置 Redis 哨兵需配置 sentinel.conf...' },
+          { id: 'msg-ego-b1', role: 'user', content: 'ego lite是什么，详细介绍' },
+          { id: 'msg-ego-b1-ans', role: 'assistant', content: 'Ego Lite 是专为 AI Agent 优化的轻量级浏览器...' },
+          { id: 'msg-ego-b2', role: 'user', content: '支持ubuntu系统吗？无头浏览器比如' },
+          { id: 'msg-ego-b2-ans', role: 'assistant', content: '根据搜索结果，Ego Lite 暂不支持 Ubuntu...' },
+          { id: 'msg-doc-c1', role: 'user', content: '写一个 Node.js 的 Dockerfile' },
+          { id: 'msg-doc-c1-ans', role: 'assistant', content: 'FROM node:20-alpine...' },
+        ],
+      },
+      userId: 'user-1',
+      workspace: { id: 'ws-1', type: 'personal' },
+      syncedArtifacts: [],
+    });
+
+    // 验证 Prompt 包含了主题边界识别指令与目标轮次标记
+    expect(sentPrompt).toContain('Topic Boundary Detection');
+    expect(sentPrompt).toContain('🎯【用户当前选中的保存目标轮次】');
+    expect(sentPrompt).toContain('支持ubuntu系统吗？无头浏览器比如');
+    expect(sentPrompt).toContain('Full-Topic Synthesis');
+
+    // 验证写入的物理 Markdown 文件包含主题范畴标注
+    const putFileCalls = mockStorage.putFile.mock.calls;
+    const writtenContent = putFileCalls[putFileCalls.length - 2][1].toString('utf-8');
+    expect(writtenContent).toContain('🎯 **主题范畴**：汇总关于 Ego Lite 浏览器架构、对比测评及 Ubuntu 兼容性的多轮探讨');
+    expect(writtenContent).toContain('Ego Lite 架构原理与跨平台兼容性报告');
+  });
 });
 

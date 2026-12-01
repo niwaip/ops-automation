@@ -218,6 +218,7 @@ export class UserSandboxHarnessService {
     options?: {
       webSearch?: boolean;
       research?: boolean;
+      knowledge?: boolean;
       model?: string;
       modelDisplayName?: string;
       sessionId?: string;
@@ -252,6 +253,13 @@ export class UserSandboxHarnessService {
     }
     if (options?.research) {
       dshCmd.push('--research');
+    }
+    if (options?.knowledge !== undefined) {
+      if (options.knowledge) {
+        dshCmd.push('--knowledge');
+      } else {
+        dshCmd.push('--no-knowledge');
+      }
     }
     if (options?.thinking !== undefined) {
       if (options.thinking) {

@@ -85,6 +85,13 @@ export interface RegenerateDigestRequest {
   extractMode?: 'clean_summary' | 'extract_data' | 'custom';
 }
 
+export interface ContextMessageItem {
+  id?: string;
+  role: string;
+  content: string;
+  timestamp?: string;
+}
+
 export interface SaveTextNoteDto {
   title: string;
   content: string;
@@ -99,6 +106,8 @@ export interface SaveTextNoteDto {
   rawResultData?: any;
   folderPath?: string;
   workspaceId?: string;
+  targetMessageId?: string;
+  contextMessages?: ContextMessageItem[];
 }
 
 export const workspaceApi = {
@@ -198,24 +207,51 @@ export const workspaceApi = {
     document.body.removeChild(a);
   },
 
-  searchFiles: async (query?: string): Promise<WorkspaceNode[]> => {
-    const params = query ? `?q=${encodeURIComponent(query)}` : '';
-    return await apiClient.get(`/workspaces/search${params}`);
+  searchFiles: async (
+    query?: string,
+    options?: {
+      workspaceId?: string;
+      workspaceType?: 'personal' | 'department' | 'company' | 'process';
+      signal?: AbortSignal;
+    }
+  ): Promise<WorkspaceNode[]> => {
+    const searchParams = new URLSearchParams();
+    if (query) searchParams.set('q', query);
+    if (options?.workspaceId) searchParams.set('workspaceId', options.workspaceId);
+    if (options?.workspaceType) searchParams.set('workspaceType', options.workspaceType);
+    const qs = searchParams.toString();
+    return await apiClient.get(`/workspaces/search${qs ? `?${qs}` : ''}`, {
+      signal: options?.signal,
+    });
   },
 
   searchContent: async (
     query: string,
     workspaceId?: string,
-    folderId?: string | null
+    folderId?: string | null,
+    options?: {
+      workspaceType?: 'personal' | 'department' | 'company' | 'process';
+      includePreview?: boolean;
+      signal?: AbortSignal;
+    }
   ): Promise<ContentSearchResult[]> => {
-    let url = `/workspaces/search-content?q=${encodeURIComponent(query)}`;
+    const searchParams = new URLSearchParams();
+    searchParams.set('q', query);
     if (workspaceId) {
-      url += `&workspaceId=${encodeURIComponent(workspaceId)}`;
+      searchParams.set('workspaceId', workspaceId);
     }
     if (folderId) {
-      url += `&folderId=${encodeURIComponent(folderId)}`;
+      searchParams.set('folderId', folderId);
     }
-    return await apiClient.get(url);
+    if (options?.workspaceType) {
+      searchParams.set('workspaceType', options.workspaceType);
+    }
+    if (options?.includePreview === false) {
+      searchParams.set('includePreview', 'false');
+    }
+    return await apiClient.get(`/workspaces/search-content?${searchParams.toString()}`, {
+      signal: options?.signal,
+    });
   },
 
   previewFileContent: async (workspaceId: string, nodeId: string): Promise<FilePreviewResponse> => {

@@ -198,6 +198,91 @@ def format_retrieval_sources_footer(
     return "\n".join(lines).strip()
 
 
+def matches_web_source(source: Dict[str, str], text: str) -> bool:
+    """
+    Checks if a web source is referenced, named, or utilized within the answer text.
+    Matches exact URL, URL path (e.g. repo 'citrolabs/ego-lite'), domain, or title keywords.
+    """
+    url = str(source.get('url') or '').strip()
+    title = str(source.get('title') or '').strip()
+    if not url and not title:
+        return False
+
+    if is_file_negated_in_text(title or url, text):
+        return False
+
+    if url and url in text:
+        return True
+
+    # 1. 匹配 URL 路径（如 GitHub 仓库路径 'citrolabs/ego-lite' 或文档子路径）
+    url_path = re.sub(r'^https?://[^/]+/?', '', url).rstrip('/')
+    if url_path and len(url_path) >= 4 and url_path.lower() in text.lower():
+        return True
+
+    # 2. 匹配专属独立域名（排除常见通用聚合站）
+    domain_match = re.match(r'^https?://([^/]+)', url)
+    if domain_match:
+        domain = domain_match.group(1).lower()
+        clean_domain = re.sub(r'^(?:www\.)?', '', domain)
+        if clean_domain and len(clean_domain) >= 6 and clean_domain not in {
+            'github.com', 'gitee.com', 'gitlab.com', 'docs.github.com', 'google.com', 'bing.com', 'baidu.com'
+        }:
+            if clean_domain in text.lower():
+                return True
+
+    # 3. 匹配标题核心关键字（过滤掉长度小于3或通用停用词）
+    if title:
+        clean_title_parts = [p.strip() for p in re.split(r'[\s_|\-·:：/]+', title) if len(p.strip()) >= 3]
+        generic_words = {'github', 'http', 'https', 'html', 'docs', 'home', 'page', 'wiki', 'blog', 'readme', 'index'}
+        meaningful_parts = [p for p in clean_title_parts if p.lower() not in generic_words]
+        if any(p.lower() in text.lower() for p in meaningful_parts):
+            return True
+
+    return False
+
+
+def matches_local_doc(doc: Dict[str, Any], text: str) -> bool:
+    """
+    Checks if a local knowledge document is referenced, named, or utilized within the answer text.
+    Matches URL, filename, filename stem, or key entity tokens.
+    """
+    url = str(doc.get('url') or '').strip()
+    if url and url in text:
+        return True
+
+    fname = str(doc.get('name') or doc.get('fileName') or '').strip()
+    if not fname:
+        return False
+
+    if is_file_negated_in_text(fname, text):
+        return False
+
+    if fname in text:
+        return True
+
+    stem = Path(fname).stem
+    if stem and len(stem) >= 3 and stem.lower() in text.lower():
+        return True
+
+    clean_stem = re.sub(r'[^\w\u4e00-\u9fa5]', '', stem)
+    clean_text = re.sub(r'[^\w\u4e00-\u9fa5]', '', text)
+    if len(clean_stem) >= 3:
+        if clean_stem.lower() in clean_text.lower():
+            return True
+        # 去除常见文档后缀（指南/手册/文档/说明/规范/记录/总结/概览/教程/特性等）后匹配
+        stripped_stem = re.sub(r'(?:部署|实践)?(?:指南|手册|文档|说明|规范|记录|总结|概览|教程|核心特性|特性|架构|设计)+$', '', clean_stem)
+        if len(stripped_stem) >= 3 and stripped_stem.lower() in clean_text.lower():
+            return True
+
+    # 提取英文/数字词素及至少两个连续汉字的语义块进行匹配
+    tokens = re.findall(r'[a-zA-Z0-9]{3,}|[\u4e00-\u9fa5]{2,}', stem)
+    for tok in tokens:
+        if len(tok) >= 3 and tok.lower() in text.lower():
+            return True
+
+    return False
+
+
 def append_retrieval_sources_footer(
     final_text: str,
     prompt: str = "",
@@ -212,6 +297,7 @@ def append_retrieval_sources_footer(
     if not final_text or not final_text.strip():
         return final_text
 
+    web_sources = []
     if used_only:
         from .retrieval_citations import assess_citations
         from .tool_result import ToolResult
@@ -223,9 +309,40 @@ def append_retrieval_sources_footer(
         for doc in local_knowledge_files or []:
             if doc.get('path', '').startswith('personal-knowledge://') and doc.get('url'):
                 final_text = final_text.replace(doc['path'], doc['url'])
-        local_knowledge_files = [doc for doc in local_knowledge_files or []
-            if (doc.get('url') and doc['url'] in final_text)
-            or (doc.get('name') and doc['name'] in final_text)]
+
+        raw_web_sources = extract_search_sources(search_context, max_items=5) if search_context else []
+        matched_local = [doc for doc in (local_knowledge_files or []) if matches_local_doc(doc, final_text)]
+        matched_web = [s for s in raw_web_sources if matches_web_source(s, final_text)]
+
+        has_any_explicit_local = any(
+            (doc.get('url') and doc['url'] in final_text) or (doc.get('name') and doc['name'] in final_text)
+            for doc in (local_knowledge_files or [])
+        )
+        has_any_explicit_web = any(
+            s.get('url') and s['url'] in final_text for s in raw_web_sources
+        )
+
+        # 本地知识库匹配判定（解耦独立判定）
+        if matched_local:
+            local_knowledge_files = matched_local
+        elif not has_any_explicit_web and not matched_web and local_knowledge_files:
+            # 正文为纯自然语言综合提炼，且没有针对外部来源的显式引用：保留未被正文否定的选中文档
+            local_knowledge_files = [doc for doc in local_knowledge_files
+                                     if not is_file_negated_in_text(doc.get('name') or '', final_text)]
+        else:
+            local_knowledge_files = []
+
+        # 网络来源匹配判定（解耦独立判定）
+        if matched_web:
+            web_sources = matched_web
+        elif not has_any_explicit_local and not matched_local and raw_web_sources:
+            # 正文为纯自然语言综合提炼，且没有针对本地知识的显式引用：保留未被正文否定的搜索来源
+            web_sources = [s for s in raw_web_sources
+                           if not is_file_negated_in_text(s.get('title') or '', final_text)]
+        else:
+            web_sources = []
+    else:
+        web_sources = extract_search_sources(search_context, max_items=5) if search_context else []
 
     # 1. 规避纯逐字输出或错误拦截
     if is_verbatim:
@@ -250,13 +367,13 @@ def append_retrieval_sources_footer(
     filtered_local = []
     if local_knowledge_files:
         for f in local_knowledge_files:
-            # 门禁 1: 必须有明确关键词命中标记
-            if not f.get("matched", False):
+            # 门禁 1: 必须有明确关键词命中标记（若未显式提供 matched 字段则默认信任已检索文档）
+            if f.get("matched") is False:
                 continue
 
-            # 门禁 2: 相关性总分必须达到引用来源门禁阈值
+            # 门禁 2: 相关性总分必须达到引用来源门禁阈值（对 personal_workspace 个人空间文档免除硬编码门禁，避免策略差异被误杀）
             score = f.get("score")
-            if score is not None and score < KNOWLEDGE_CITATION_THRESHOLD:
+            if score is not None and score < KNOWLEDGE_CITATION_THRESHOLD and f.get('source_category') != 'personal_workspace':
                 continue
 
             fname = str(f.get("name") or f.get("fileName") or "").strip()
@@ -270,10 +387,8 @@ def append_retrieval_sources_footer(
         # 严格杜绝无脑 fallback：无达标命中项时绝不强行展示不相关成果库条目
 
     # 5. 提取网络检索来源
-    web_sources = extract_search_sources(search_context, max_items=5) if search_context else []
-
-    if used_only:
-        web_sources = [source for source in web_sources if source['url'] in final_text]
+    if not used_only and not web_sources and search_context:
+        web_sources = extract_search_sources(search_context, max_items=5)
 
     footer = format_retrieval_sources_footer(
         local_files=filtered_local,

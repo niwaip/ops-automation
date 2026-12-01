@@ -289,7 +289,7 @@ def _select_native_tools(
         )
         if is_table_or_calc_context:
             allowed.update({"bash", "compare_spreadsheet_columns"})
-        if (not is_conv_mode or is_search) and has_web_search_permission:
+        if has_web_search_permission and not is_network_search_forbidden(prompt):
             allowed.update({"web_search", "fetch_page"})
         if skill_res.is_send_intent:
             allowed.add("send_file")
@@ -297,7 +297,7 @@ def _select_native_tools(
 
     # 7. 纯查阅/审阅/只读归纳任务：严格遵循最小特权原则，仅开放只读工具，严禁授予 bash
     elif not is_modify and skill_res.is_inspect_intent and not skill_res.is_generate_intent:
-        allowed = {"web_search", "fetch_page"} if (not is_conv_mode or is_search) and has_web_search_permission else set()
+        allowed = {"web_search", "fetch_page"} if has_web_search_permission and not is_network_search_forbidden(prompt) else set()
         if is_weather_inquiry(prompt, skill_res):
             allowed.add("weather")
         if REMINDER_RE.search(prompt):

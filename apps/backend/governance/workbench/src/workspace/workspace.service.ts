@@ -13,7 +13,6 @@ import * as path from 'path';
 import { WORKBENCH_PRISMA,WorkbenchPrismaPort } from '../ports';
 import type {
   BatchRegenerateDigestDto,
-  ContentMatchSnippet,
   ContentSearchResultDto,
   DepartmentSummaryDto,
   MulterUploadedFile,
@@ -22,6 +21,7 @@ import type {
   SaveTextNoteDto,
   WorkspaceDigestStatsDto,
   WorkspaceNodeDto,
+  WorkspaceScopeType,
   WorkspaceSummaryDto
 } from './dto/workspace.dto';
 import { STORAGE_DRIVER,type StorageDriver } from './storage/storage-driver.interface';
@@ -35,11 +35,9 @@ type ArchiveDeliverablesOptions,
 type ArchiveResult,
 } from './workspace-process-archive.service';
 import {
-  buildQueryTokenProfile,
-  scoreCandidateNode,
-  evaluateDocumentRelevance,
-  extractMetadataMatchSnippets,
-} from './workspace-search-relevance.helper';
+  WorkspaceSearchService,
+  type WorkspaceSearchFilesOptions,
+} from './workspace-search.service';
 import { guessMimeType } from './workspace-artifact-sync.helper';
 
 @Injectable()
@@ -53,7 +51,8 @@ export class WorkspaceService implements OnModuleInit {
     private readonly digestService: WorkspaceDigestService,
     private readonly noteService: WorkspaceNoteService,
     private readonly processArchiveService: WorkspaceProcessArchiveService,
-    private readonly tempCleaner: WorkspaceTempCleanerService
+    private readonly tempCleaner: WorkspaceTempCleanerService,
+    private readonly searchService: WorkspaceSearchService
   ) {}
 
   async onModuleInit() {
@@ -733,40 +732,16 @@ export class WorkspaceService implements OnModuleInit {
   }
 
   /**
-   * 跨所有可见空间快速模糊搜索文件（供聊天框 @ 文件提示使用）
+   * 跨所有可见空间快速模糊搜索文件（供聊天框 # 文件提示使用）
    */
   public async searchFiles(
     userId: string,
     departmentId?: string,
-    query?: string
+    query?: string,
+    options?: WorkspaceSearchFilesOptions
   ): Promise<WorkspaceNodeDto[]> {
     const spaces = await this.getMyWorkspaces(userId, departmentId);
-    const visibleWorkspaceIds = [
-      spaces.personal.id,
-      spaces.company.id,
-      spaces.department?.id,
-      spaces.process?.id,
-    ].filter(Boolean) as string[];
-
-    const q = (query || '').trim();
-    const nodes = await this.prisma.workspaceNode.findMany({
-      where: {
-        workspaceId: { in: visibleWorkspaceIds },
-        type: 'file',
-        name: q ? { contains: q, mode: 'insensitive' } : undefined,
-      },
-      include: {
-        workspace: true,
-      },
-      take: 20,
-      orderBy: { updatedAt: 'desc' },
-    });
-
-    return nodes.map((node) => ({
-      ...this.toNodeDto(node),
-      workspaceType: node.workspace.type,
-      workspaceName: node.workspace.name,
-    }));
+    return await this.searchService.searchFiles(spaces, query, options);
   }
 
   /**
@@ -778,320 +753,16 @@ export class WorkspaceService implements OnModuleInit {
     query: string,
     workspaceId?: string,
     userRoles: string[] = [],
-    folderId?: string
+    folderId?: string,
+    options?: { workspaceType?: WorkspaceScopeType; includePreview?: boolean }
   ): Promise<ContentSearchResultDto[]> {
-    const q = (query || '').trim();
-    if (!q || q.length < 2) {
-      return [];
-    }
-
-    const isAdmin = userRoles.includes('admin');
     const spaces = await this.getMyWorkspaces(userId, departmentId, userRoles);
-    const additionalDeptWorkspaceIds = ((spaces as any).departments || [])
-      .map((d: any) => d.workspaceId || d.id)
-      .filter(Boolean);
-    const visibleWorkspaceIds = Array.from(
-      new Set(
-        [
-          spaces.personal?.id,
-          spaces.company?.id,
-          spaces.department?.id,
-          spaces.process?.id,
-          ...additionalDeptWorkspaceIds,
-        ].filter(Boolean) as string[]
-      )
-    );
-
-    let targetWorkspaceIds = visibleWorkspaceIds;
-    if (workspaceId) {
-      if (!visibleWorkspaceIds.includes(workspaceId) && !isAdmin) {
-        throw new ForbiddenException('您无权检索指定工作空间的内容');
-      }
-      targetWorkspaceIds = [workspaceId];
-    }
-
-    // 目录作用域收敛与临时文件隔离：
-    // 1. 若前端传入具体 folderId，仅检索当前文件夹及其子孙目录；
-    // 2. 若在空间根目录下检索，默认严格排除「临时工作区 (temp)」下的临时中间物，确保只检索已保存的正式成果
-    let scopedFileNodeIds: string[] | undefined = undefined;
-    const excludedFileNodeIds: string[] = [];
-
-    if (folderId) {
-      const targetWorkspaceId = workspaceId || targetWorkspaceIds[0];
-      const descendants = await this.getAllDescendantNodes(targetWorkspaceId, [folderId]);
-      scopedFileNodeIds = descendants.filter((d) => d.type === 'file').map((d) => d.id);
-      if (scopedFileNodeIds.length === 0) {
-        return [];
-      }
-    } else {
-      const tempFolders = await this.prisma.workspaceNode.findMany({
-        where: {
-          workspaceId: { in: targetWorkspaceIds },
-          parentId: null,
-          type: 'folder',
-          OR: [
-            { name: { contains: 'temp', mode: 'insensitive' } },
-            { name: { contains: '临时' } },
-          ],
-        },
-        select: { id: true, workspaceId: true },
-      });
-      for (const tf of tempFolders) {
-        const tempDescendants = await this.getAllDescendantNodes(tf.workspaceId, [tf.id]);
-        for (const td of tempDescendants) {
-          if (td.type === 'file') excludedFileNodeIds.push(td.id);
-        }
-      }
-    }
-
-    const nodeScopeFilter: any = {};
-    if (scopedFileNodeIds) {
-      nodeScopeFilter.id = { in: scopedFileNodeIds };
-    } else if (excludedFileNodeIds.length > 0) {
-      nodeScopeFilter.id = { notIn: excludedFileNodeIds };
-    }
-
-    const cleanQ = q.replace(/^#+/, '').trim() || q;
-    const tokenProfile = buildQueryTokenProfile(cleanQ);
-    const rawTokens = tokenProfile.hasCoreEntities ? tokenProfile.coreEntities : tokenProfile.tokens;
-    const searchTokens = Array.from(new Set([cleanQ, ...rawTokens])).filter((t) => t.length >= 2);
-
-    // 1. 文件名全文与核心关键词检索（覆盖可见空间高频匹配）
-    const matchedNodes = await this.prisma.workspaceNode.findMany({
-      where: {
-        workspaceId: { in: targetWorkspaceIds },
-        type: 'file',
-        storagePath: { not: null },
-        ...nodeScopeFilter,
-        OR: [
-          { name: { contains: cleanQ, mode: 'insensitive' } },
-          ...searchTokens.map((token) => ({ name: { contains: token, mode: 'insensitive' as const } })),
-        ],
-      },
-      include: { workspace: true },
-      orderBy: { updatedAt: 'desc' },
-      take: 100,
+    return await this.searchService.searchContent(spaces, query, userRoles, {
+      workspaceId,
+      folderId,
+      workspaceType: options?.workspaceType,
+      includePreview: options?.includePreview,
     });
-
-    // 2. 跨全空间通过数据库检索伴生结构化摘要与元数据（解除 80 份滑动窗口截断，盘活沉淀历史文档）
-    let metadataMatchedNodes: typeof matchedNodes = [];
-    try {
-      const searchTerms = Array.from(new Set([cleanQ, ...searchTokens])).slice(0, 5);
-      const orConditions = searchTerms.map((_, idx) => `digest_json::text ILIKE $${idx + 2}`).join(' OR ');
-      const rawRows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
-        `SELECT id FROM workspace_nodes WHERE workspace_id = ANY($1::uuid[]) AND type = 'file' AND storage_path IS NOT NULL AND (${orConditions}) ORDER BY updated_at DESC LIMIT 100`,
-        targetWorkspaceIds,
-        ...searchTerms.map((t) => `%${t}%`)
-      );
-      if (rawRows.length > 0) {
-        metadataMatchedNodes = await this.prisma.workspaceNode.findMany({
-          where: { id: { in: rawRows.map((r) => r.id) } },
-          include: { workspace: true },
-        });
-        if (scopedFileNodeIds) {
-          const allowedSet = new Set(scopedFileNodeIds);
-          metadataMatchedNodes = metadataMatchedNodes.filter((n) => allowedSet.has(n.id));
-        } else if (excludedFileNodeIds.length > 0) {
-          const excludeSet = new Set(excludedFileNodeIds);
-          metadataMatchedNodes = metadataMatchedNodes.filter((n) => !excludeSet.has(n.id));
-        }
-      }
-    } catch (err: any) {
-      this.logger.warn(`Metadata full-text search fallback: ${err.message}`);
-    }
-
-    // 3. 补充最近更新文件候选（若已从元数据/标题获取充分候选，收敛扫描窗口至 60 份，极大降低全量磁盘 I/O）
-    const hasStrongMatches = matchedNodes.length > 0 || metadataMatchedNodes.length > 0;
-    const isDeepExactScan =
-      tokenProfile.exactIdentifiers.length > 0 &&
-      !hasStrongMatches;
-    const recentTakeLimit = isDeepExactScan
-      ? 500
-      : hasStrongMatches
-      ? 60
-      : tokenProfile.exactIdentifiers.length > 0 || tokenProfile.hasCoreEntities
-      ? 200
-      : 80;
-    const recentNodes = await this.prisma.workspaceNode.findMany({
-      where: {
-        workspaceId: { in: targetWorkspaceIds },
-        type: 'file',
-        storagePath: { not: null },
-        ...nodeScopeFilter,
-      },
-      include: { workspace: true },
-      orderBy: { updatedAt: 'desc' },
-      take: recentTakeLimit,
-    });
-
-    const IGNORED_BINARY_EXTS = new Set([
-      '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.svg', '.ico',
-      '.zip', '.tar', '.gz', '.7z', '.rar', '.bz2',
-      '.mp4', '.avi', '.mov', '.wmv', '.mkv', '.mp3', '.wav', '.flac',
-      '.exe', '.dll', '.bin', '.iso', '.dmg', '.pkg', '.apk',
-      '.woff', '.woff2', '.ttf', '.eot',
-      '.xls', '.doc', '.pptx', '.ppt',
-    ]);
-
-    const candidateMap = new Map<string, typeof recentNodes[0]>();
-    for (const node of matchedNodes) candidateMap.set(node.id, node);
-    for (const node of metadataMatchedNodes) {
-      if (!candidateMap.has(node.id)) candidateMap.set(node.id, node);
-    }
-    for (const node of recentNodes) {
-      if (!candidateMap.has(node.id)) candidateMap.set(node.id, node);
-    }
-
-    const scoreNode = (node: typeof recentNodes[0]): number =>
-      scoreCandidateNode(node, tokenProfile);
-
-    const nodes = Array.from(candidateMap.values())
-      .filter((node) => {
-        const ext = node.name.toLowerCase().slice(node.name.lastIndexOf('.'));
-        if (IGNORED_BINARY_EXTS.has(ext)) {
-          const digest = (node as any).digestJson as { summary?: string; cleanedContent?: string } | undefined;
-          return Boolean(digest?.summary || digest?.cleanedContent);
-        }
-        return true;
-      })
-      .sort((a, b) => scoreNode(b) - scoreNode(a));
-
-    const seenNodeIds = new Set<string>();
-    const seenFileIdentities = new Set<string>();
-    const admittedCandidates: Array<{ item: ContentSearchResultDto; relevanceScore: number }> = [];
-
-    // 分批并发加速扫描与高分贪心提前熔断（单批 12 个并发，达 30 命中立即返回，杜绝 500 次串行 I/O 拖垮响应）
-    const BATCH_SIZE = 12;
-    for (let i = 0; i < nodes.length; i += BATCH_SIZE) {
-      if (admittedCandidates.length >= 30) {
-        break;
-      }
-      const batch = nodes.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        batch.map(async (node) => {
-          if (!node.storagePath) return;
-          if (seenNodeIds.has(node.id)) return;
-          const fileIdentity = `${node.workspaceId}:${node.parentId || 'root'}:${node.name.trim().toLowerCase()}`;
-          if (seenFileIdentities.has(fileIdentity)) return;
-          seenNodeIds.add(node.id);
-          seenFileIdentities.add(fileIdentity);
-
-          let matches: Array<ContentMatchSnippet> = (
-            await this.contentIndexer.grepFile(
-              node.storagePath,
-              node.name,
-              node.mimeType,
-              cleanQ,
-              3
-            )
-          ).map((m) => ({ ...m, sourceKind: 'physical_line' as const }));
-
-          if (matches.length === 0 && searchTokens.length > 0) {
-            const seenLines = new Set<number>();
-            for (const token of searchTokens) {
-              const subMatches = await this.contentIndexer.grepFile(
-                node.storagePath,
-                node.name,
-                node.mimeType,
-                token,
-                2
-              );
-              for (const m of subMatches) {
-                if (!seenLines.has(m.line)) {
-                  seenLines.add(m.line);
-                  matches.push({ ...m, sourceKind: 'physical_line' as const });
-                }
-              }
-              if (matches.length >= 8) break;
-            }
-          }
-
-          if (matches.length === 0) {
-            matches = extractMetadataMatchSnippets({
-              digestJson: (node as any).digestJson,
-              searchTokens,
-              rawQuery: cleanQ,
-            });
-          }
-
-          if (matches.length === 0 && searchTokens.some((t) => node.name.toLowerCase().includes(t.toLowerCase()))) {
-            try {
-              const preview = await this.getFileContent(
-                node.workspaceId,
-                node.id,
-                userId,
-                ['admin'],
-                departmentId,
-                1,
-                3
-              );
-              if (preview.content) {
-                matches = preview.content
-                  .split('\n')
-                  .filter((l) => l.trim().length > 0)
-                  .slice(0, 3)
-                  .map((line, idx) => ({
-                    line: idx + 1,
-                    snippet: line,
-                    sourceKind: 'physical_line' as const,
-                  }));
-              }
-            } catch {
-              // ignore preview error
-            }
-          }
-
-          if (matches.length > 0) {
-            const relevanceEval = evaluateDocumentRelevance({
-              nodeName: node.name,
-              digestSummary: (node as any).digestJson?.summary,
-              digestJson: (node as any).digestJson,
-              profile: tokenProfile,
-              contentMatches: matches,
-              baseScore: scoreNode(node),
-            });
-
-            if (!relevanceEval.admitted) {
-              return;
-            }
-
-            let fullTextPreview: string | undefined;
-            try {
-              const extracted = await this.contentIndexer.getExtractedText(
-                node.storagePath,
-                node.name,
-                node.mimeType
-              );
-              if (extracted && extracted.length <= 8000) {
-                fullTextPreview = extracted;
-              }
-            } catch {
-              // ignore preview error
-            }
-
-            admittedCandidates.push({
-              item: {
-                ...this.toNodeDto(node),
-                workspaceType: node.workspace.type,
-                workspaceName: node.workspace.name,
-                matches,
-                fullTextPreview,
-                physicalVerified: relevanceEval.physicalVerified,
-              },
-              relevanceScore: relevanceEval.totalScore,
-            });
-          }
-        })
-      );
-    }
-
-    // 全局按最终相关度打分倒序排序，确保交付的相关性最高
-    admittedCandidates.sort((a, b) => b.relevanceScore - a.relevanceScore);
-    const results = admittedCandidates.slice(0, 30).map((c) => c.item);
-    this.logger.log(
-      `[Zero-Vector Retrieval] query="${q}" engine=physical_grep_metadata vector_service_invoked=false candidates=${nodes.length} admitted=${results.length}`
-    );
-    return results;
   }
 
   /**

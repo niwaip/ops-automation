@@ -45,6 +45,23 @@ function formatBytes(bytesStr: string | number): string {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
+const SEARCH_DEBOUNCE_MS = 120;
+const CONTENT_SEARCH_DEBOUNCE_MS = 260;
+
+function useDebouncedValue(value: string, delayMs: number): string {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    // 空查询立即响应，保证刚输入 # 时瞬时弹出文件列表
+    if (!value.trim()) {
+      setDebounced(value);
+      return;
+    }
+    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}
+
 export function WorkspaceMentionDropdown({
   open,
   searchQuery,
@@ -60,24 +77,50 @@ export function WorkspaceMentionDropdown({
     isPersonalOnly ? 'personal' : 'all'
   );
 
-  const { data: searchResults, isLoading: isSearchLoading } = useQuery(
-    ['workspace-search', searchQuery],
-    () => workspaceApi.searchFiles(searchQuery),
+  const effectiveWorkspaceType = isPersonalOnly
+    ? 'personal'
+    : activeScope === 'all'
+    ? undefined
+    : activeScope;
+
+  const debouncedFileQuery = useDebouncedValue(searchQuery, SEARCH_DEBOUNCE_MS);
+  const debouncedContentQuery = useDebouncedValue(searchQuery, CONTENT_SEARCH_DEBOUNCE_MS);
+  const trimmedContentQuery = debouncedContentQuery.trim();
+
+  const {
+    data: searchResults,
+    isLoading: isSearchLoading,
+    isFetching: isSearchFetching,
+  } = useQuery(
+    ['workspace-search', debouncedFileQuery, effectiveWorkspaceType || 'all'],
+    ({ signal }) =>
+      workspaceApi.searchFiles(debouncedFileQuery, {
+        workspaceType: effectiveWorkspaceType,
+        signal,
+      }),
     {
       enabled: open,
-      staleTime: 5000,
+      staleTime: 10000,
+      keepPreviousData: true,
     }
   );
 
-  const { data: contentResults, isLoading: isContentLoading } = useQuery(
-    ['workspace-content-search-dropdown', searchQuery],
-    () => {
-      if (!searchQuery || searchQuery.trim().length < 2) return Promise.resolve([]);
-      return workspaceApi.searchContent(searchQuery.trim());
+  const {
+    data: contentResults,
+    isFetching: isContentFetching,
+  } = useQuery(
+    ['workspace-content-search-dropdown', trimmedContentQuery, effectiveWorkspaceType || 'all'],
+    ({ signal }) => {
+      if (trimmedContentQuery.length < 2) return Promise.resolve([]);
+      return workspaceApi.searchContent(trimmedContentQuery, undefined, undefined, {
+        workspaceType: effectiveWorkspaceType,
+        includePreview: false,
+        signal,
+      });
     },
     {
-      enabled: open && Boolean(searchQuery && searchQuery.trim().length >= 2),
-      staleTime: 5000,
+      enabled: open && trimmedContentQuery.length >= 2,
+      staleTime: 10000,
     }
   );
 
@@ -104,7 +147,10 @@ export function WorkspaceMentionDropdown({
     return mergedNodes.filter((item) => item.workspaceType === activeScope);
   }, [mergedNodes, activeScope, isPersonalOnly]);
 
-  const isLoading = isSearchLoading || isContentLoading;
+  // 非阻塞渲染：文件名检索返回后立即展示列表，全文内容检索在后台增量补全
+  const isInitialLoading = isSearchLoading && filteredNodes.length === 0;
+  const isBackgroundSearching =
+    !isInitialLoading && (isSearchFetching || (trimmedContentQuery.length >= 2 && isContentFetching));
 
   useEffect(() => {
     onFilteredNodesChange?.(filteredNodes);
@@ -132,8 +178,13 @@ export function WorkspaceMentionDropdown({
     <div className={styles['mention-dropdown']}>
       {/* 顶部过滤条 */}
       <div className={styles['mention-header']}>
-        <div className={styles['mention-title']}>
-          {isPersonalOnly ? '引用个人空间文件' : '引用工作空间文件'} {searchQuery ? `(匹配 "${searchQuery}")` : ''}
+        <div className={styles['mention-title']} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span>
+            {isPersonalOnly ? '引用个人空间文件' : '引用工作空间文件'} {searchQuery ? `(匹配 "${searchQuery}")` : ''}
+          </span>
+          {isBackgroundSearching && (
+            <Spin size="small" style={{ marginLeft: 2 }} />
+          )}
         </div>
         {!isPersonalOnly ? (
           <Segmented
@@ -156,24 +207,30 @@ export function WorkspaceMentionDropdown({
 
       {/* 文件列表区 */}
       <div className={styles['mention-list']}>
-        {isLoading ? (
+        {isInitialLoading ? (
           <div style={{ padding: '24px 0', textAlign: 'center' }}>
             <Spin size="small" />
           </div>
-        ) : filteredNodes.length === 0 ? (
+        ) : filteredNodes.length === 0 && !isContentFetching ? (
           <div style={{ padding: '16px 0' }}>
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
                 <span style={{ fontSize: 12, color: 'var(--text-light)' }}>
                   {searchQuery
-                    ? '无匹配的个人空间文件'
+                    ? isPersonalOnly
+                      ? '无匹配的个人空间文件'
+                      : '无匹配的工作空间文件'
                     : isPersonalOnly
                     ? '个人空间暂无可用文件'
                     : '工作空间暂无可用文件'}
                 </span>
               }
             />
+          </div>
+        ) : filteredNodes.length === 0 && isContentFetching ? (
+          <div style={{ padding: '24px 0', textAlign: 'center' }}>
+            <Spin size="small" />
           </div>
         ) : (
           filteredNodes.map((node, index) => {
