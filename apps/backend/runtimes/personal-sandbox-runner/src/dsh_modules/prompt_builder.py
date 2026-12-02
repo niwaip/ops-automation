@@ -658,7 +658,7 @@ def build_user_turn(
         )
 
     from .action_protocol import has_explicit_reminder_intent, has_explicit_reminder_time
-    is_create_reminder = has_explicit_reminder_intent(prompt)
+    is_create_reminder = has_explicit_reminder_intent(prompt, history=existing_history)
     has_reminder_tool = bool(available_tool_names is None or any(t in available_tool_names for t in ["create_reminders", "create_reminder", "set_reminder"]))
     if is_create_reminder and has_reminder_tool:
         if has_explicit_reminder_time(prompt):

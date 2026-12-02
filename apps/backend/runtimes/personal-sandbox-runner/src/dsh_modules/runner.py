@@ -198,6 +198,8 @@ def cmd_run(args):
         os.environ['DSH_SESSION_ID'] = str(session_id)
     else:
         os.environ.pop('DSH_SESSION_ID', None)
+    is_knowledge_enabled = bool(getattr(args, "knowledge", False))
+    os.environ["DSH_KNOWLEDGE_ENABLED"] = "1" if is_knowledge_enabled else "0"
     history_file, existing_history = load_session_history(session_id)
 
     telemetry = TelemetryStats()
@@ -305,6 +307,7 @@ def cmd_run(args):
     is_weather_intent = is_weather_inquiry(prompt, skill_res) and not template_pdf
     retrieval = retrieve_context(prompt, skill_res, existing_history=existing_history,
         session_files=session_files, web_available=bool(args.web_search),
+        knowledge_available=is_knowledge_enabled,
         weather_intent=is_weather_intent, deadline=task_deadline, telemetry=telemetry)
     knowledge_context, search_context, search_prompt = retrieval.personal, retrieval.web, retrieval.query
     has_web_search_permission = retrieval.plan.web_allowed
@@ -450,6 +453,7 @@ def cmd_run(args):
         session_files=session_files,
         attachment_profiles=attachment_probe.get('profiles', []),
         complete_files=complete_attachment_files,
+        existing_history=existing_history,
     )
     if not retrieval.plan.personal_allowed:
         blocked = {'scan_knowledge'}

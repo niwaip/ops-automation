@@ -67,6 +67,14 @@ def main():
         "--no-web-search", dest="web_search", action="store_false",
         help="Disable internet search retrieval for this run",
     )
+    parser_run.add_argument(
+        "--knowledge", "-k", dest="knowledge", action="store_true", default=False,
+        help="Enable personal workspace knowledge base retrieval (default: disabled)",
+    )
+    parser_run.add_argument(
+        "--no-knowledge", dest="knowledge", action="store_false",
+        help="Disable personal workspace knowledge base retrieval",
+    )
     parser_run.add_argument("--research", "-r", action="store_true", help="Explicitly enable deep research skill")
     parser_run.add_argument("--model", "-m", default=None, help="Model name (default: platform default)")
     parser_run.add_argument("--model-display-name", default=None, help="Model human-readable display name")

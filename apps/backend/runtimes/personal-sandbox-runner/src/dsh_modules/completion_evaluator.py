@@ -629,19 +629,27 @@ def evaluate_no_tool_turn(
         "已成功创建提醒", "成功创建提醒"
     ]
     has_reminder_claim = any(c in reply_text for c in reminder_claims)
-    user_wants_reminder = has_explicit_reminder_intent(last_user_prompt)
-    has_time_in_user_prompt = bool(re.search(
-        r'(\d+\s*[点时分秒号日周天月年]|明天|后天|大后天|下周|今晚|早上|中午|下午|晚上|半小时|一小时|\d+\s*小时后|\d+\s*分钟后|工作日|每天|每周|每月|准时|到点)',
-        last_user_prompt
-    ))
     executed = executed_calls_history or []
     has_executed_reminder = any("create_reminders" in call for call in executed)
-    if user_wants_reminder and has_time_in_user_prompt and has_reminder_claim and not has_executed_reminder:
-        print("⚡ [Harness Reminder Assertion Guard] 检测到模型口头声称已创建提醒但未调用 create_reminders 工具，正在引导调用工具...", flush=True)
-        msg = (
-            "【系统提醒检查】：检测到口头声称已创建提醒，但沙箱中未调用 `create_reminders` 工具。"
-            "口头文字回复无法写入系统数据库与推送通知，请通过 Function Calling 协议调用 `create_reminders` 工具创建真实的系统提醒。"
+    has_create_reminder_tool = bool(
+        tools and any(
+            (isinstance(t, dict) and (t.get("name") == "create_reminders" or t.get("function", {}).get("name") == "create_reminders"))
+            for t in tools
         )
+    )
+    if has_reminder_claim and not has_executed_reminder:
+        if has_create_reminder_tool:
+            print("⚡ [Harness Reminder Assertion Guard] 检测到模型口头声称已创建提醒但未调用 create_reminders 工具，正在引导调用工具...", flush=True)
+            msg = (
+                "【系统提醒检查】：检测到口头声称已创建提醒，但沙箱中未调用 `create_reminders` 工具。"
+                "口头文字回复无法写入系统数据库与推送通知，请通过 Function Calling 协议调用 `create_reminders` 工具创建真实的系统提醒。"
+            )
+        else:
+            print("⚡ [Harness Reminder Assertion Guard] 检测到模型在无提醒工具时口头声称已创建提醒，强制撤回虚假宣称...", flush=True)
+            msg = (
+                "【系统提醒检查】：本轮未调用 `create_reminders` 工具且未实际写入数据库，严禁输出“已为您设置提醒”等虚假完成文案。"
+                "请如实向用户说明当前未能成功创建系统提醒，并告知用户需要明确时间/事项重新发起或手动设置。"
+            )
         return CompletionDecision("continue", msg, bumped_max_rounds, category="reminder_claim")
 
     reminder_delete_claims = [

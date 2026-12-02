@@ -14,11 +14,26 @@ export class CreateFolderDto {
   parentId?: string | null;
 }
 
+export type WorkspaceScopeType = 'personal' | 'department' | 'company' | 'process';
+
 export class SearchFilesQueryDto {
   @ApiPropertyOptional({ description: '搜索关键词' })
   @IsOptional()
   @IsString()
   q?: string;
+
+  @ApiPropertyOptional({ description: '指定工作空间 ID' })
+  @IsOptional()
+  @IsString()
+  workspaceId?: string;
+
+  @ApiPropertyOptional({
+    description: '指定工作空间类型（personal / department / company / process）',
+    enum: ['personal', 'department', 'company', 'process'],
+  })
+  @IsOptional()
+  @IsString()
+  workspaceType?: WorkspaceScopeType;
 }
 
 export class ContentSearchQueryDto {
@@ -32,10 +47,25 @@ export class ContentSearchQueryDto {
   @IsString()
   workspaceId?: string;
 
+  @ApiPropertyOptional({
+    description: '指定工作空间类型（personal / department / company / process）',
+    enum: ['personal', 'department', 'company', 'process'],
+  })
+  @IsOptional()
+  @IsString()
+  workspaceType?: WorkspaceScopeType;
+
   @ApiPropertyOptional({ description: '指定文件夹 ID（只检索此目录及子目录下的文件）' })
   @IsOptional()
   @IsString()
   folderId?: string;
+
+  @ApiPropertyOptional({
+    description: '是否附带 fullTextPreview（默认 true；前端下拉联想可传 false 减少读盘和响应体）',
+  })
+  @IsOptional()
+  @IsString()
+  includePreview?: string;
 }
 
 export class RegenerateDigestDto {
@@ -183,6 +213,24 @@ export class SaveTextNoteDto {
   @IsOptional()
   @IsString()
   workspaceId?: string;
+
+  @ApiPropertyOptional({ description: '目标锚点消息 ID (选中的轮次)' })
+  @IsOptional()
+  @IsString()
+  targetMessageId?: string;
+
+  @ApiPropertyOptional({
+    description: '当前会话上下文候选消息流（供多轮主题识别与聚合）',
+    type: 'array',
+  })
+  @IsOptional()
+  @IsArray()
+  contextMessages?: Array<{
+    id?: string;
+    role: string;
+    content: string;
+    timestamp?: string;
+  }>;
 }
 
 export type ContentMatchSourceKind =

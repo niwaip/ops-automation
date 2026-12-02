@@ -401,7 +401,7 @@ export function useChatPageActions({
       reasoning: nativeReasoningEnabled,
       reasoningEffort: nativeReasoningEnabled ? reasoningEffort : undefined,
       webSearch: chatMode === 'task' ? enableWebSearch : true,
-      workspaceSearch: chatMode === 'task' ? Boolean(enableWorkspaceSearch) : false,
+      workspaceSearch: Boolean(enableWorkspaceSearch),
       research: chatMode === 'chat' ? Boolean(enableResearch) : false,
     });
 

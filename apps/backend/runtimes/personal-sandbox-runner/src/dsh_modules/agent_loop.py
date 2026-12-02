@@ -399,7 +399,11 @@ def run_agent_loop(
         if not structured_calls and reply_text:
             legacy_calls = parse_tool_calls(reply_text, is_guide=is_guide_intent)
             if legacy_calls:
-                has_reminder_intent = has_explicit_reminder_intent(last_user_prompt)
+                prior_history = [
+                    m for m in messages[:-1]
+                    if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                ]
+                has_reminder_intent = has_explicit_reminder_intent(last_user_prompt, history=prior_history)
                 for i, lc in enumerate(legacy_calls):
                     raw_c_name = str(lc.get("name", "")).strip()
                     c_name = re.sub(r'^[a-zA-Z0-9_\-]+[:.]', '', raw_c_name).lower()

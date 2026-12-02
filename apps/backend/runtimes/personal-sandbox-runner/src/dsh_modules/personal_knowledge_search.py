@@ -52,6 +52,9 @@ GENERIC_AI_TERMS = {
     '智能体', '模型', '架构', '开发', '会话', '命令行', '接口', '应用', '平台', '系统',
     '如何', '怎么', '怎样', '使用', '用法', '说明', '指南', '文档', '资料', '实践', '规范',
     '可以', '能否', '可否', '吗', '么', '的', '了', '在', '是', '有', '个',
+    '详细', '查看', '详细查看', '了解', '介绍', '剖析', '分析', '概括', '总结',
+    '请看', '看一下', '看下', '查下', '查查', '查一查', '查一下', '具体', '详情', '具体内容',
+    '核心', '项目', '关于', '对于', '细查', '细查看', '详细查',
     '命令', '令行', '行用', '行用法', '令行用', '的命令', '的命令行用法',
     '我的', '的资', '料里', '我的资', '的资料', '资料里', '我的资料里',
     '关如', '何部', '网关如', '关如何', '如何部', '何部署', '网关如何部署'
@@ -108,7 +111,7 @@ def scan_personal_knowledge(prompt: Optional[str] = None, auto_match_only: bool 
             'source': 'personal_workspace', 'query': query, 'scannedCount': data.get('scannedCount'),
             'matchedCount': data.get('matchedCount'), 'failedDocuments': data.get('failedDocuments', 0),
             'injectedChars': len(context),
-            'documents': [{'id': f['id'], 'contentSha256': f['contentSha256']} for f in _LAST_SCANNED_KNOWLEDGE_FILES],
+            'documents': [{'id': f['id'], 'name': f.get('name', ''), 'url': f.get('url', ''), 'contentSha256': f['contentSha256']} for f in _LAST_SCANNED_KNOWLEDGE_FILES],
         })
         return context or ('' if auto_match_only else '个人空间没有检索到匹配资料。')
     except Exception as exc:

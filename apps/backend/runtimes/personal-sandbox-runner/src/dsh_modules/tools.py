@@ -633,6 +633,10 @@ def execute_tool(tool_name: str, params: dict, deadline: Optional[float] = None)
             params.get("name") or
             (str(list(params.values())[0]) if params else "")
         )
+        fpath_str = str(fpath).strip()
+        if fpath_str.lower().startswith(('http://', 'https://')):
+            # 模型误将网络 URL 当作本地文件传入 read_file，智能重定向至 fetch_page 网页抓取
+            return fetch_page(fpath_str, deadline=deadline)
         s_line = params.get("start_line") or params.get("start") or params.get("offset")
         e_line = params.get("end_line") or params.get("end") or params.get("limit")
         try:
@@ -711,6 +715,8 @@ def execute_tool(tool_name: str, params: dict, deadline: Optional[float] = None)
         res = execute_shell(cmd, WORKSPACE_DIR, deadline)
 
     elif name_clean in ["knowledge_search", "scan_knowledge"]:
+        if os.environ.get("DSH_KNOWLEDGE_ENABLED") == "0":
+            return "【提示】当前个人会话未开启知识库检索选项。如需检索个人知识库，请在输入框工具栏开启【知识】开关。"
         q = (params.get("query") or params.get("prompt") or params.get("keyword")) if params else None
         res = scan_personal_knowledge(prompt=q)
 

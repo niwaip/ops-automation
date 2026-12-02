@@ -15,9 +15,14 @@ import { resolveMessageExecutionId } from '../../lib/taskStatus';
 interface SaveToWorkspaceActionProps {
   message: ChatMessage;
   userQuery?: string;
+  contextMessages?: ChatMessage[];
 }
 
-export function SaveToWorkspaceAction({ message, userQuery }: SaveToWorkspaceActionProps) {
+export function SaveToWorkspaceAction({
+  message,
+  userQuery,
+  contextMessages,
+}: SaveToWorkspaceActionProps) {
   const { message: toast } = App.useApp();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -83,6 +88,23 @@ export function SaveToWorkspaceAction({ message, userQuery }: SaveToWorkspaceAct
         .replace(/[\\/:*?"<>|]/g, '_')
         .trim();
       if (q.length >= 3) {
+        // 如果当前提问为代词式短追问（如“支持ubuntu吗”），尝试回溯前序问题寻找主语实体
+        if (/^(?:支持|那|如何|怎么|为什么|性能|原理|对比|评价|效果)/.test(q) && Array.isArray(contextMessages)) {
+          const targetIdx = contextMessages.findIndex((m) => m.id === message.id);
+          const searchRange = targetIdx >= 0 ? contextMessages.slice(0, targetIdx) : contextMessages;
+          for (let i = searchRange.length - 1; i >= 0; i--) {
+            if (searchRange[i]?.role === 'user') {
+              const prevQ = (searchRange[i]?.content || '')
+                .replace(/^(?:请问|请帮我|帮我|麻烦|查看|查询|看一下|查一下|找一下|检索|搜索)\s*/, '')
+                .replace(/[？?。！!]$/, '')
+                .trim();
+              if (prevQ && prevQ.length >= 2 && !/^(?:支持|那|如何|怎么)/.test(prevQ)) {
+                const combined = `${prevQ.slice(0, 18)}_${q.slice(0, 16)}`;
+                return combined.replace(/[\\/:*?"<>|]/g, '_');
+              }
+            }
+          }
+        }
         return q.length > 30 ? `${q.slice(0, 30)}` : q;
       }
     }
@@ -94,7 +116,7 @@ export function SaveToWorkspaceAction({ message, userQuery }: SaveToWorkspaceAct
 
     const date = new Date().toISOString().slice(0, 10);
     return `业务成果总结_${date}`;
-  }, [message.metadata?.resultTitle, message.metadata?.finalSummary, userQuery, plainContent]);
+  }, [message.metadata?.resultTitle, message.metadata?.finalSummary, userQuery, plainContent, contextMessages, message.id]);
 
   // 智能内容感知初始标签提取（坚决剔除“AI沉淀/知识候选/问答沉淀”等无意义纯占位词，即时提取真实专有名词与技术类型）
   const defaultTags = useMemo(() => {
@@ -175,6 +197,26 @@ export function SaveToWorkspaceAction({ message, userQuery }: SaveToWorkspaceAct
           summaryText = `${summaryText}\n\n${htmlMatch[0]}`;
         }
       }
+
+      // 提取目标轮次周围的上下文流（包含前序回溯与紧邻后续，供后台进行同主题范围识别）
+      let cleanedContext: Array<{ id?: string; role: string; content: string; timestamp?: string }> | undefined;
+      if (Array.isArray(contextMessages) && contextMessages.length > 0) {
+        const targetIdx = contextMessages.findIndex((m) => m.id === message.id);
+        const sliceEnd = targetIdx >= 0 ? Math.min(contextMessages.length, targetIdx + 5) : contextMessages.length;
+        const sliceStart = Math.max(0, targetIdx >= 0 ? targetIdx - 15 : 0);
+        const candidateSlice = contextMessages.slice(sliceStart, sliceEnd);
+
+        cleanedContext = candidateSlice.map((m) => {
+          const parsed = parseMessageContent(m.content);
+          return {
+            id: m.id,
+            role: m.role,
+            content: (m.role === 'assistant' ? parsed.answer : m.content).trim(),
+            timestamp: m.timestamp ? new Date(m.timestamp).toISOString() : undefined,
+          };
+        });
+      }
+
       const dto: SaveTextNoteDto = {
         title: defaultTitle,
         content: summaryText,
@@ -184,6 +226,8 @@ export function SaveToWorkspaceAction({ message, userQuery }: SaveToWorkspaceAct
         userQuery: userQuery?.trim(),
         sessionId: message.sessionId,
         messageId: message.id,
+        targetMessageId: message.id,
+        contextMessages: cleanedContext,
         executionId: executionId || undefined,
         skillUsed: message.metadata?.skillUsed,
         aiModel: (message.metadata as any)?.aiModel || (message.metadata as any)?.modelId,
@@ -256,7 +300,7 @@ export function SaveToWorkspaceAction({ message, userQuery }: SaveToWorkspaceAct
 
   // 默认可点击状态：一键保存
   return (
-    <Tooltip title="一键保存到资料空间（AI 自动提炼归档）">
+    <Tooltip title="保存此主题成果到资料空间（AI 自动识别同主题多轮上下文并提炼归档）">
       <Button
         type="text"
         size="small"

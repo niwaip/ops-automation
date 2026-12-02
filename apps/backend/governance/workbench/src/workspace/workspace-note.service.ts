@@ -205,13 +205,15 @@ export class WorkspaceNoteService {
           // ignore parse errors
         }
       }
+      // 严格会话与主题隔离：当该文件夹属于当前会话时，允许在 24 小时会话窗口内持续复用聚合
+      const folderSessionWindowMs = isSameSession ? 86_400_000 : 300_000;
       const folderCreatedRecently =
-        Math.abs(now.getTime() - new Date(existingFolder.createdAt).getTime()) < 300_000;
+        Math.abs(now.getTime() - new Date(existingFolder.createdAt).getTime()) < folderSessionWindowMs;
 
       if (folderCreatedRecently && isSameSession) {
         targetFolderNode = existingFolder;
       } else {
-        // 重名但非同会话/超出 5 分钟，生成带时分秒后缀的唯一专属成果文件夹，坚决避免跨会话污染
+        // 重名但非同会话/超出活跃窗口，生成带时分秒后缀的唯一专属成果文件夹，坚决避免跨会话污染
         const timeSuffix = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
         targetFolderName = `${baseFolderName}_${timeSuffix}`;
       }

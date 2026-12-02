@@ -219,9 +219,36 @@ def has_explicit_reminder_time(user_prompt: Optional[str]) -> bool:
     return bool(REMINDER_TIME_RE.search(clean))
 
 
-def has_explicit_reminder_intent(user_prompt: Optional[str]) -> bool:
+_REMINDER_FOLLOWUP_PROMPT_RE = re.compile(
+    r'(?:提醒时间|提醒事项|提醒内容|设置提醒|创建提醒|定个?提醒|补充.{0,8}(?:时间|标题|内容)|什么时候提醒|希望.*提醒)',
+    re.I,
+)
+_REMINDER_SLOT_REPLY_RE = re.compile(
+    r'(?:内容(?:就是|是|为)|标题(?:就是|是|为)|事项(?:就是|是|为)|就(?:这样|这个|设这个|按这个)|确认(?:创建|设置)?|好的|可以)',
+    re.I,
+)
+
+
+def _extract_text_content(msg: Any) -> str:
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content", "")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [str(item.get("text", "")) for item in content if isinstance(item, dict) and item.get("type") == "text"]
+        return "\n".join(p for p in parts if p).strip()
+    return str(content or "").strip()
+
+
+def has_explicit_reminder_intent(
+    user_prompt: Optional[str],
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> bool:
     """
-    Checks whether the user explicitly requested a reminder action in the current turn.
+    Checks whether the user explicitly requested a reminder action in the current turn,
+    or is answering a multi-turn slot-filling follow-up for a reminder request from the
+    immediately preceding turn.
     Protects against promotional recovery of reminder JSON or text from external web pages or files.
     Requires clear imperative directive to set/manage reminders, and strictly rejects
     consumption/inquiry/summarization requests (e.g. "总结这篇关于日程提醒产品的网页").
@@ -281,8 +308,31 @@ def has_explicit_reminder_intent(user_prompt: Optional[str]) -> bool:
         return True
 
     # 3. 消费性/信息检索性提问（如“总结这篇关于日程提醒产品的网页”、“搜索提醒相关的开源项目”），严禁提升为提醒指令
-    if re.search(r'(?:总结|概括|分析|调研|盘点|对比|了解|介绍|什么是|为何|为什么|搜索|查找|检索|查一下|找一下|有哪些|推荐|测评|评价|新闻|文章|网页|链接|内容)', clean):
+    if re.search(r'(?:总结|概括|分析|调研|盘点|对比|了解|介绍|什么是|为何|为什么|搜索|查找|检索|查一下|找一下|有哪些|推荐|测评|评价|新闻|文章|网页|链接)', clean):
         return False
+
+    # 3.5 多轮提醒槽位补全：若上一轮用户在创建提醒或助手刚追问提醒时间/内容，且本轮补充了时间或内容槽位，则继承提醒意图
+    if history:
+        recent_turns = [
+            m for m in history
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        ][-4:]
+        prev_has_reminder_flow = False
+        for m in reversed(recent_turns):
+            role = m.get("role")
+            text = _extract_text_content(m)
+            if not text:
+                continue
+            if role == "user" and has_explicit_reminder_intent(text):
+                prev_has_reminder_flow = True
+                break
+            if role == "assistant" and _REMINDER_FOLLOWUP_PROMPT_RE.search(text):
+                prev_has_reminder_flow = True
+                break
+        if prev_has_reminder_flow and (
+            has_explicit_reminder_time(clean) or bool(_REMINDER_SLOT_REPLY_RE.search(clean))
+        ):
+            return True
 
     # 4. 其他普通文本严格判定为无提醒意图
     return False

@@ -75,9 +75,112 @@ const TEXT_FILE_EXTENSIONS = new Set([
   '.ini',
 ]);
 
+interface ExtractedTextCacheEntry {
+  text: string | null;
+  expiresAt: number;
+  size: number;
+}
+
+export interface GetExtractedTextOptions {
+  /** 是否允许在缺少伴生缓存或命中旧版脏提取时同步解析二进制文档（默认 true；交互式检索热路径可置为 false 以异步重建） */
+  allowSyncBinaryExtract?: boolean;
+}
+
+const TEXT_CACHE_CONFIG = {
+  maxEntries: 200,
+  maxTotalChars: 16 * 1024 * 1024,
+  ttlMs: 30_000,
+} as const;
+
 @Injectable()
 export class WorkspaceContentIndexerService {
   private readonly logger = new Logger(WorkspaceContentIndexerService.name);
+  private readonly textCache = new Map<string, ExtractedTextCacheEntry>();
+  private textCacheTotalChars = 0;
+  private readonly pendingExtractions = new Set<string>();
+
+  private getCachedText(storagePath: string): { hit: boolean; text: string | null } {
+    const entry = this.textCache.get(storagePath);
+    if (!entry) {
+      return { hit: false, text: null };
+    }
+    if (Date.now() > entry.expiresAt) {
+      this.textCache.delete(storagePath);
+      this.textCacheTotalChars = Math.max(0, this.textCacheTotalChars - entry.size);
+      return { hit: false, text: null };
+    }
+    // 刷新 LRU 位置
+    this.textCache.delete(storagePath);
+    this.textCache.set(storagePath, entry);
+    return { hit: true, text: entry.text };
+  }
+
+  private setCachedText(storagePath: string, text: string | null): void {
+    const size = text ? text.length : 0;
+    if (size > TEXT_CACHE_CONFIG.maxTotalChars / 2) {
+      return;
+    }
+    const existing = this.textCache.get(storagePath);
+    if (existing) {
+      this.textCacheTotalChars = Math.max(0, this.textCacheTotalChars - existing.size);
+      this.textCache.delete(storagePath);
+    }
+    while (
+      this.textCache.size >= TEXT_CACHE_CONFIG.maxEntries ||
+      this.textCacheTotalChars + size > TEXT_CACHE_CONFIG.maxTotalChars
+    ) {
+      const oldestKey = this.textCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = this.textCache.get(oldestKey);
+      this.textCache.delete(oldestKey);
+      if (oldest) {
+        this.textCacheTotalChars = Math.max(0, this.textCacheTotalChars - oldest.size);
+      }
+    }
+    this.textCache.set(storagePath, {
+      text,
+      expiresAt: Date.now() + TEXT_CACHE_CONFIG.ttlMs,
+      size,
+    });
+    this.textCacheTotalChars += size;
+  }
+
+  public invalidateTextCache(storagePath: string): void {
+    const existing = this.textCache.get(storagePath);
+    if (existing) {
+      this.textCacheTotalChars = Math.max(0, this.textCacheTotalChars - existing.size);
+      this.textCache.delete(storagePath);
+    }
+  }
+
+  private scheduleBackgroundExtraction(
+    storagePath: string,
+    fileName: string,
+    mimeType?: string | null
+  ): void {
+    if (this.pendingExtractions.has(storagePath)) {
+      return;
+    }
+    this.pendingExtractions.add(storagePath);
+    void (async () => {
+      try {
+        if (!(await this.storage.exists(storagePath))) {
+          return;
+        }
+        const rawBuf = await this.storage.getFile(storagePath);
+        const freshText = await this.extractText(rawBuf, fileName, mimeType);
+        if (freshText) {
+          await this.cacheExtractedText(storagePath, freshText);
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Background text extraction failed for ${storagePath}: ${err?.message || err}`
+        );
+      } finally {
+        this.pendingExtractions.delete(storagePath);
+      }
+    })();
+  }
 
   constructor(@Inject(STORAGE_DRIVER) private readonly storage: StorageDriver) {}
 
@@ -434,6 +537,7 @@ export class WorkspaceContentIndexerService {
     try {
       const cachePath = `${storagePath}.extracted.txt`;
       await this.storage.putFile(cachePath, Buffer.from(text, 'utf-8'));
+      this.setCachedText(storagePath, text);
     } catch (err: any) {
       this.logger.warn(`Failed to cache extracted text for ${storagePath}: ${err.message}`);
     }
@@ -445,12 +549,24 @@ export class WorkspaceContentIndexerService {
   public async getExtractedText(
     storagePath: string,
     fileName: string,
-    mimeType?: string | null
+    mimeType?: string | null,
+    options?: GetExtractedTextOptions
   ): Promise<string | null> {
+    const allowSyncBinaryExtract = options?.allowSyncBinaryExtract !== false;
+    const cached = this.getCachedText(storagePath);
+    if (cached.hit) {
+      return cached.text;
+    }
+
     // A text cache must never mask an edited/refined original shown in personal space.
     if (this.isTextFile(fileName, mimeType)) {
-      if (!(await this.storage.exists(storagePath))) return null;
-      return (await this.storage.getFile(storagePath)).toString('utf-8');
+      if (!(await this.storage.exists(storagePath))) {
+        this.setCachedText(storagePath, null);
+        return null;
+      }
+      const text = (await this.storage.getFile(storagePath)).toString('utf-8');
+      this.setCachedText(storagePath, text);
+      return text;
     }
     const cacheKey = `${storagePath}.extracted.txt`;
     if (await this.storage.exists(cacheKey)) {
@@ -458,24 +574,32 @@ export class WorkspaceContentIndexerService {
       // 彻底拦截以 PK\x03\x04 (0x50 0x4B) 开头的 ZIP 二进制压缩流及包含控制字符的损坏缓存
       if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b) {
         this.logger.warn(`Discarding invalid binary zip text cache for ${storagePath}`);
+        this.setCachedText(storagePath, null);
         return null;
       }
       let text = buf.toString('utf-8');
       if (text.includes('\0') || /[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(text.slice(0, 500))) {
         this.logger.warn(`Discarding binary corrupted text cache for ${storagePath}`);
+        this.setCachedText(storagePath, null);
         return null;
       }
       if (this.hasUncleanedPdfArtifacts(text)) {
-        if (await this.storage.exists(storagePath)) {
-          const rawBuf = await this.storage.getFile(storagePath);
-          const freshText = await this.extractText(rawBuf, fileName, mimeType);
-          if (freshText) {
-            await this.cacheExtractedText(storagePath, freshText);
-            return freshText;
+        if (allowSyncBinaryExtract) {
+          if (await this.storage.exists(storagePath)) {
+            const rawBuf = await this.storage.getFile(storagePath);
+            const freshText = await this.extractText(rawBuf, fileName, mimeType);
+            if (freshText) {
+              await this.cacheExtractedText(storagePath, freshText);
+              return freshText;
+            }
           }
+        } else {
+          // 交互式检索热路径不阻塞同步解析大 PDF，后台异步重建缓存，当前先使用清洗后文本
+          this.scheduleBackgroundExtraction(storagePath, fileName, mimeType);
         }
         text = this.cleanLegacyExtractedText(text);
       }
+      this.setCachedText(storagePath, text);
       return text;
     }
 
@@ -484,6 +608,10 @@ export class WorkspaceContentIndexerService {
       this.isDocxFile(fileName, mimeType) ||
       this.isXlsxFile(fileName, mimeType)
     ) {
+      if (!allowSyncBinaryExtract) {
+        this.scheduleBackgroundExtraction(storagePath, fileName, mimeType);
+        return null;
+      }
       if (await this.storage.exists(storagePath)) {
         const buf = await this.storage.getFile(storagePath);
         const text = await this.extractText(buf, fileName, mimeType);
@@ -494,37 +622,38 @@ export class WorkspaceContentIndexerService {
       }
     }
 
+    this.setCachedText(storagePath, null);
     return null;
   }
 
   /**
-   * 在单一文件文本中执行关键词匹配并提取行号与命中上下文片段
+   * 在已提取的纯内存文本中执行关键词匹配并提取行号与命中上下文片段（0 磁盘 I/O）
    */
-  public async grepFile(
-    storagePath: string,
-    fileName: string,
-    mimeType: string | null,
+  public grepText(
+    text: string,
     keyword: string,
     maxMatches = 5
-  ): Promise<ContentMatchSnippet[]> {
-    const text = await this.getExtractedText(storagePath, fileName, mimeType);
-    if (!text) return [];
+  ): ContentMatchSnippet[] {
+    if (!text || !keyword) return [];
 
     const lines = text.split(/\r?\n/);
     const results: ContentMatchSnippet[] = [];
     const lowerKeyword = keyword.toLowerCase();
     const compactKeyword = lowerKeyword.replace(/[\s_]+/g, '');
 
+    // 针对 <=3 字符的纯英数短词（如 ks、03 等），要求词边界匹配，防止在 tasks 等长词内部产生错误子串命中
+    // 将正则编译提到行循环之外，避免逐行重复构造 RegExp
+    const shortBoundaryRegex =
+      compactKeyword.length <= 3 && /^[a-z0-9]+$/i.test(compactKeyword)
+        ? new RegExp(`(^|[^a-zA-Z0-9])${compactKeyword}([^a-zA-Z0-9]|$)`, 'i')
+        : null;
+
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const lowerLine = line.toLowerCase();
 
-      // 针对 <=3 字符的纯英数短词（如 ks、03 等），要求词边界匹配，防止在 tasks 等长词内部产生错误子串命中
-      if (compactKeyword.length <= 3 && /^[a-z0-9]+$/i.test(compactKeyword)) {
-        const boundaryRegex = new RegExp(`(^|[^a-zA-Z0-9])${compactKeyword}([^a-zA-Z0-9]|$)`, 'i');
-        if (!boundaryRegex.test(lowerLine)) {
-          continue;
-        }
+      if (shortBoundaryRegex && !shortBoundaryRegex.test(lowerLine)) {
+        continue;
       }
 
       let matchIndex = lowerLine.indexOf(lowerKeyword);
@@ -605,5 +734,21 @@ export class WorkspaceContentIndexerService {
     }
 
     return results;
+  }
+
+  /**
+   * 在单一文件文本中执行关键词匹配并提取行号与命中上下文片段
+   */
+  public async grepFile(
+    storagePath: string,
+    fileName: string,
+    mimeType: string | null,
+    keyword: string,
+    maxMatches = 5,
+    options?: GetExtractedTextOptions
+  ): Promise<ContentMatchSnippet[]> {
+    const text = await this.getExtractedText(storagePath, fileName, mimeType, options);
+    if (!text) return [];
+    return this.grepText(text, keyword, maxMatches);
   }
 }

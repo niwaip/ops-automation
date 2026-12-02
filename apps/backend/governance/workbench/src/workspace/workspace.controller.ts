@@ -69,23 +69,31 @@ export class WorkspaceController {
   }
 
   @Get('search')
-  @ApiOperation({ summary: '跨所有可见工作空间模糊搜索文件（供输入框 @ 选文件使用）' })
+  @ApiOperation({ summary: '跨所有可见工作空间模糊搜索文件（供输入框 # 选文件使用）' })
   async searchFiles(@Request() req: any, @Query() query: SearchFilesQueryDto) {
     const { userId, departmentId } = this.extractAuth(req);
-    return await this.workspaceService.searchFiles(userId, departmentId, query.q);
+    return await this.workspaceService.searchFiles(userId, departmentId, query.q, {
+      workspaceId: query.workspaceId,
+      workspaceType: query.workspaceType,
+    });
   }
 
   @Get('search-content')
   @ApiOperation({ summary: '跨工作空间全文内容检索（Grep / Content Search）' })
   async searchContent(@Request() req: any, @Query() query: ContentSearchQueryDto) {
     const { userId, departmentId, userRoles } = this.extractAuth(req);
+    const includePreview = query.includePreview !== 'false' && query.includePreview !== '0';
     return await this.workspaceService.searchContent(
       userId,
       departmentId,
       query.q,
       query.workspaceId,
       userRoles,
-      query.folderId
+      query.folderId,
+      {
+        workspaceType: query.workspaceType,
+        includePreview,
+      }
     );
   }
 

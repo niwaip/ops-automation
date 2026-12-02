@@ -123,6 +123,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                   key={itemKey}
                   message={message}
                   userQuery={userQuery}
+                  contextMessages={activeMessages}
                   actionLoading={actionLoadingByMessage[message.id]}
                   expandedThought={expandedThoughtMessageId === message.id}
                   onToggleThought={onToggleThought}

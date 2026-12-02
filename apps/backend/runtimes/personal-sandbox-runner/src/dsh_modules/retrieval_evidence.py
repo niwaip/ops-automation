@@ -104,6 +104,7 @@ def select_evidence(prompt: str, documents: list[dict], search_context: str,
         search_context = ('【首轮网络证据（与个人资料统一筛选，摘要需按需读取原文）】\n' + '\n\n'.join(
             f'{i}. [{c.title}]({c.url})\n{c.content[:1800]}' for i, c in enumerate(web_selected, 1)))
     metadata = [{'source': c.source, 'id': c.metadata.get('id'), 'url': c.url,
+                 'title': c.title, 'name': c.title,
                  'documentationHint': is_manual(c),
                  'installationHint': bool(re.search(r'quick.?start|install|deploy|getting.?started|setup|部署|安装|快速开始',
                                                     c.url + ' ' + c.title, re.I))} for c in selected]

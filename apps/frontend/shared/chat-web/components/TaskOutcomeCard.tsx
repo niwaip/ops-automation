@@ -449,7 +449,7 @@ const TaskOutcomeCard: React.FC<TaskOutcomeCardProps> = ({
       return (
         (type === 'url' || type === 'link' || type === 'search_result') &&
         typeof url === 'string' &&
-        /^https?:\/\//i.test(url)
+        (/^https?:\/\//i.test(url) || url.startsWith('/workspaces') || url.startsWith('/api/'))
       );
     });
   }, [artifacts]);

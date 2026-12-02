@@ -128,6 +128,39 @@ class MixedRetrievalTests(unittest.TestCase):
         self.assertNotIn('workspace.local/2', result)
         self.assertNotIn('other.example', result)
 
+    def test_synthesized_mixed_retrieval_retains_sources_without_explicit_links(self):
+        docs = [dict(id='1', name='Ego Lite AI浏览器核心特性.md', url='https://workspace.local/1',
+                     path='personal-knowledge://1', content='Ego Lite 核心特性。', score=500, matched=True,
+                     source_category='personal_workspace')]
+        search = '1. [GitHub - citrolabs/ego-lite](https://github.com/citrolabs/ego-lite)\n'
+        text = '**Ego Lite** 是由 **Citro Labs** 开发的专为 AI Agent 优化的浏览器。开源在 GitHub 仓库 `citrolabs/ego-lite`。'
+        result = append_retrieval_sources_footer(text, local_knowledge_files=docs, search_context=search, used_only=True)
+        self.assertIn('### 📚 资料与引用来源', result)
+        self.assertIn('https://workspace.local/1', result)
+        self.assertIn('https://github.com/citrolabs/ego-lite', result)
+
+    def test_mixed_retrieval_with_explicit_local_link_and_repo_path(self):
+        docs = [dict(id='1', name='AI网关内部约定.md', url='https://workspace.local/gateway',
+                     path='personal-knowledge://gateway', content='网关约定', score=500, matched=True,
+                     source_category='personal_workspace')]
+        search = '1. [GitHub - citrolabs/ego-lite](https://github.com/citrolabs/ego-lite)\n'
+        # 正文中明确包含了本地文档链接，而对网络来源仅提到了仓库路径 citrolabs/ego-lite（无完整 URL）
+        text = '根据内部规范 [AI网关内部约定.md](https://workspace.local/gateway)，推荐结合开源项目 citrolabs/ego-lite 进行扩展。'
+        result = append_retrieval_sources_footer(text, local_knowledge_files=docs, search_context=search, used_only=True)
+        self.assertIn('https://workspace.local/gateway', result)
+        self.assertIn('https://github.com/citrolabs/ego-lite', result)
+
+    def test_mixed_retrieval_with_explicit_web_url_and_local_stem(self):
+        docs = [dict(id='1', name='Higress部署实践指南.md', url='https://workspace.local/higress',
+                     path='personal-knowledge://higress', content='Higress部署说明', score=500, matched=True,
+                     source_category='personal_workspace')]
+        search = '1. [Higress 官方文档](https://higress.io/docs)\n'
+        # 正文中显式包含网络 URL，本地知识库仅提到了主干名 Higress部署实践
+        text = '可直接查阅官方文档 https://higress.io/docs。同时本地存在一份 Higress部署实践 的内部记录。'
+        result = append_retrieval_sources_footer(text, local_knowledge_files=docs, search_context=search, used_only=True)
+        self.assertIn('https://workspace.local/higress', result)
+        self.assertIn('https://higress.io/docs', result)
+
     def test_deployment_correction_is_bounded_and_failed_receipts_are_not_evidence(self):
         review = DeploymentEvidenceReview('AI网关如何部署', WEB_TOOLS)
         telemetry = Mock()

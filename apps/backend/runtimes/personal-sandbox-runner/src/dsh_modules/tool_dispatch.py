@@ -192,7 +192,11 @@ def dispatch_tool_calls(
             "cancel_reminder", "cancel_reminders", "clear_reminder",
         }
         if canonical_name in mutating_reminder_tools:
-            if not has_explicit_reminder_intent(last_user_prompt):
+            prior_history = [
+                m for m in messages[:-1]
+                if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+            ]
+            if not has_explicit_reminder_intent(last_user_prompt, history=prior_history):
                 print(f"🛡️ [Harness Safety Guard] 绝对阻断未授权的副作用提醒工具调用: {canonical_name}", flush=True)
                 tool_res = (
                     "【系统安全拦截】：用户当前提问并非设置或管理提醒的明确意图。沙箱严禁在未获明确授权时执行副作用提醒工具！"

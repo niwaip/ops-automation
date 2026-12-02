@@ -1,6 +1,7 @@
 """First-pass personal/web retrieval orchestration with an auditable source plan."""
 import time
 from dataclasses import asdict, dataclass
+from typing import Optional
 
 from .retrieval_policy import RetrievalPlan, plan_retrieval
 from .retrieval_evidence import render_personal_context, select_evidence
@@ -24,7 +25,8 @@ def _missing_facets(plan, metadata):
 
 
 def retrieve_context(prompt, skill_res, *, existing_history, session_files,
-                     web_available, weather_intent, deadline, telemetry):
+                     web_available, weather_intent, deadline, telemetry,
+                     knowledge_available: Optional[bool] = None):
     from .skill_router import SkillRouter
     from .tool_routing import is_document_translation_task
     from .tools import scan_personal_knowledge, perform_multi_web_search
@@ -40,7 +42,8 @@ def retrieve_context(prompt, skill_res, *, existing_history, session_files,
         attachment_only=attachment_only,
         document_task=bool(skill_res.is_generate_intent or skill_res.skill_id in
                            {'docx', 'xlsx', 'pdf', 'pptx', 'html-ppt', 'guizang-ppt'}),
-        connected_workflow=bool(getattr(skill_res, 'disclosure_steps', 0)))
+        connected_workflow=bool(getattr(skill_res, 'disclosure_steps', 0)),
+        knowledge_available=knowledge_available)
     telemetry.record_guard('retrieval_policy', 'planned', asdict(plan))
     personal = ''
     retain_scanned_knowledge_files([])

@@ -76,37 +76,99 @@ export class WorkspaceNoteAiHelper {
       const now = new Date();
       const dateTag = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
 
-      const prompt = [
-        '你是一个企业级 AI 智能运维与知识资产工程师。',
-        '用户在沙盒环境中进行了一次工作会话，现需要将本次会话成果归档到工作空间的一个专属文件夹中。',
-        '请根据以下用户提问、AI 回答、底层原始数据以及生成的交付文件列表，完成两项任务：',
-        '1. 为本次成果创建规范的专属文件夹名称，以便于日后翻阅和管理。',
-        '2. 将会话与产物提炼为高浓度、结构清晰的 Markdown 总结报告。',
-        '',
-        `【当前日期标签】: ${dateTag}`,
-        `【用户提问背景】: ${userQuestion}`,
-        '',
-        '【AI 回答与分析详情】:',
-        rawContent,
-        '',
-        artifactsContext,
-        '',
-        rawDataText ? `【底层原始执行数据】:\n${rawDataText.slice(0, 8000)}` : '',
-        '',
-        '请严格输出合法 JSON（不要输出 markdown 代码块以外的冗余文本），JSON 结构定义如下：',
-        '{',
-        `  "folderName": "规范命名的专属文件夹名称。必须严格遵守格式：${dateTag}_[分类标签]_[核心业务主题]，例如：${dateTag}_技术调研_DeepSeek Harness安装配置指南，或者 ${dateTag}_架构设计_分布式工作流编排方案。分类为2~4个汉字，核心主题为6~20个汉字，不要有特殊符号",`,
-        '  "title": "高度凝练、结构清晰的中文文档标题（不超过 30 个字，包含关键实体与事件）",',
-        '  "tags": ["3~6个紧密关联本会话具体内容的核心实体与领域专有名词（每个标签必须为2~6字的专有名词，如公司名、产品名、业务领域名、技术栈名，例如：DeepSeek、Harness、网络安全、财务自动化、态势感知、容器运维、三景贸易）。【严禁动词与泛词】：严禁输出包含“解决方案”、“解决”、“安装配置”、“环境部署”、“技术调研”、“论文分析”、“分析”、“报告”、“总结”、“指南”等动词或文体泛词，严禁输出“AI沉淀”、“知识候选”等空洞标签"],',
-        '  "summary": "150~250字的高浓度业务与运维执行摘要",',
-        '  "refinedContent": "清洗去噪、层级分明的结构化 Markdown 正文（包含核心结论、关键细节与实操建议，不要包含一级标题，使用 ## 与 ### 分块。若原文包含图片语法 ![...](...)，请务必在正文相应位置原样保留完整的图片引用语法，严禁丢弃图片！）",',
-        '  "artifactsDescription": [',
-        '    { "fileName": "文件名.ext", "description": "一句话介绍该交付文件的具体内容和作用" }',
-        '  ]',
-        '}',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+      // 智能判定是否存在多轮候选上下文流
+      const hasMultiTurnContext = Array.isArray(dto.contextMessages) && dto.contextMessages.length > 1;
+
+      let contextFlowText = '';
+      if (hasMultiTurnContext) {
+        contextFlowText = (dto.contextMessages || [])
+          .map((msg, idx) => {
+            const isTarget =
+              (dto.targetMessageId && msg.id === dto.targetMessageId) ||
+              (!dto.targetMessageId && idx === dto.contextMessages!.length - 1);
+            const targetMarker = isTarget ? ' 🎯【用户当前选中的保存目标轮次】' : '';
+            const roleLabel =
+              msg.role === 'user' ? '用户提问' : msg.role === 'assistant' ? 'AI回答' : '系统说明';
+            const trimmedContent =
+              msg.content.length > 3500
+                ? `${msg.content.slice(0, 3400)}\n...(内容较长，略)...`
+                : msg.content;
+            return `### 轮次 [${idx + 1}] (${roleLabel})${targetMarker}\n${trimmedContent}`;
+          })
+          .join('\n\n');
+      }
+
+      const prompt = hasMultiTurnContext
+        ? [
+            '你是一个企业级 AI 智能运维与知识资产工程师。',
+            '用户在一段包含多轮交互的长会话中，针对特定的一轮回答（已标记为 🎯【用户当前选中的保存目标轮次】）点击了【保存到知识库】。',
+            '在真实会话中，可能会穿插探讨多个不同的技术或业务主题（例如：a1 a2 探讨环境部署，b1 b2 b3 深入研讨特定工具特性，c1 c2 调试容器构建）。',
+            '',
+            '请严格执行以下两阶段工作法完成知识归档与重构：',
+            '【第一阶段：智能识别目标主题范围（Topic Boundary Detection）】',
+            '- 以 🎯【用户当前选中的保存目标轮次】为核心锚点进行语境探测与指代消解。',
+            '- 向前（及向后）回溯，精准圈定与目标轮次探讨【同一核心产品/技术方案/业务任务】的连续轮次（例如若目标轮次追问“支持ubuntu系统吗”，需识别其承接上一轮该工具的定义，将其与前序关于该工具的特性、对比评测聚合为同一主题）。',
+            '- 【严格剔除不相干上下文】：如果更早前或后续存在转移话题的讨论（如与该工具无关的其它任务），坚决将其剔除，严禁将无关主题拼凑进本报告！',
+            '',
+            '【第二阶段：同主题深度综合提炼（Full-Topic Synthesis）】',
+            '- 仅针对识别出的同主题上下文范围，将其系统性整合为一份结构清晰、高浓度的 Markdown 沉淀文档。',
+            '- 报告中必须完整涵盖该主题的背景定义、核心特性、架构工作原理、评测对比数据，以及后续追问中的系统兼容性、落地细节与解决方案。',
+            '- 严禁输出只有片段结论的断章报告，确保即便未阅读前序对话的读者也能获得对该主题的完整全貌认知。',
+            '',
+            `【当前日期标签】: ${dateTag}`,
+            '【会话上下文轮次序列】:',
+            contextFlowText,
+            '',
+            artifactsContext,
+            '',
+            rawDataText ? `【底层原始执行数据】:\n${rawDataText.slice(0, 8000)}` : '',
+            '',
+            '请严格输出合法 JSON（不要输出 markdown 代码块以外的冗余文本），JSON 结构定义如下：',
+            '{',
+            `  "folderName": "规范命名的专属文件夹名称。必须严格遵守格式：${dateTag}_[分类标签]_[核心业务主题]，例如：${dateTag}_技术调研_DeepSeek Harness安装配置指南，或者 ${dateTag}_架构设计_分布式工作流编排方案。分类为2~4个汉字，核心主题为6~20个汉字，不要有特殊符号",`,
+            '  "title": "高度凝练、结构清晰的中文文档标题（不超过 30 个字，包含关键实体与事件）",',
+            '  "topicSummaryScope": "一句话说明识别出的同主题范围（例如：汇总关于 Ego Lite 浏览器架构、对比测评及 Ubuntu 兼容性的多轮探讨）",',
+            '  "tags": ["3~6个紧密关联本主题具体内容的核心实体与领域专有名词（每个标签必须为2~6字的专有名词，如公司名、产品名、业务领域名、技术栈名，例如：EgoLite、Ubuntu、无头浏览器、Playwright）。【严禁动词与泛词】：严禁输出包含“解决方案”、“解决”、“安装配置”、“环境部署”、“技术调研”、“论文分析”、“分析”、“报告”、“总结”、“指南”等动词或文体泛词，严禁输出“AI沉淀”、“知识候选”等空洞标签"],',
+            '  "summary": "150~250字的高浓度业务与运维执行摘要",',
+            '  "refinedContent": "清洗去噪、层级分明的结构化 Markdown 正文（包含核心结论、关键细节、参数对比表、实操建议与后续追问结论，不要包含一级标题，使用 ## 与 ### 分块。若原文包含图片语法 ![...](...)，请务必在正文相应位置原样保留完整的图片引用语法，严禁丢弃图片！）",',
+            '  "artifactsDescription": [',
+            '    { "fileName": "文件名.ext", "description": "一句话介绍该交付文件的具体内容和作用" }',
+            '  ]',
+            '}',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : [
+            '你是一个企业级 AI 智能运维与知识资产工程师。',
+            '用户在沙盒环境中进行了一次工作会话，现需要将本次会话成果归档到工作空间的一个专属文件夹中。',
+            '请根据以下用户提问、AI 回答、底层原始数据以及生成的交付文件列表，完成两项任务：',
+            '1. 为本次成果创建规范的专属文件夹名称，以便于日后翻阅和管理。',
+            '2. 将会话与产物提炼为高浓度、结构清晰的 Markdown 总结报告。',
+            '',
+            `【当前日期标签】: ${dateTag}`,
+            `【用户提问背景】: ${userQuestion}`,
+            '',
+            '【AI 回答与分析详情】:',
+            rawContent,
+            '',
+            artifactsContext,
+            '',
+            rawDataText ? `【底层原始执行数据】:\n${rawDataText.slice(0, 8000)}` : '',
+            '',
+            '请严格输出合法 JSON（不要输出 markdown 代码块以外的冗余文本），JSON 结构定义如下：',
+            '{',
+            `  "folderName": "规范命名的专属文件夹名称。必须严格遵守格式：${dateTag}_[分类标签]_[核心业务主题]，例如：${dateTag}_技术调研_DeepSeek Harness安装配置指南，或者 ${dateTag}_架构设计_分布式工作流编排方案。分类为2~4个汉字，核心主题为6~20个汉字，不要有特殊符号",`,
+            '  "title": "高度凝练、结构清晰的中文文档标题（不超过 30 个字，包含关键实体与事件）",',
+            '  "tags": ["3~6个紧密关联本会话具体内容的核心实体与领域专有名词（每个标签必须为2~6字的专有名词，如公司名、产品名、业务领域名、技术栈名，例如：DeepSeek、Harness、网络安全、财务自动化、态势感知、容器运维、三景贸易）。【严禁动词与泛词】：严禁输出包含“解决方案”、“解决”、“安装配置”、“环境部署”、“技术调研”、“论文分析”、“分析”、“报告”、“总结”、“指南”等动词或文体泛词，严禁输出“AI沉淀”、“知识候选”等空洞标签"],',
+            '  "summary": "150~250字的高浓度业务与运维执行摘要",',
+            '  "refinedContent": "清洗去噪、层级分明的结构化 Markdown 正文（包含核心结论、关键细节与实操建议，不要包含一级标题，使用 ## 与 ### 分块。若原文包含图片语法 ![...](...)，请务必在正文相应位置原样保留完整的图片引用语法，严禁丢弃图片！）",',
+            '  "artifactsDescription": [',
+            '    { "fileName": "文件名.ext", "description": "一句话介绍该交付文件的具体内容和作用" }',
+            '  ]',
+            '}',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
 
       let effectiveModel = dto.aiModel || 'default';
       let fallbackUsed = false;
@@ -253,9 +315,11 @@ export class WorkspaceNoteAiHelper {
       bodySections.push(`# ${refinedTitle}`);
       bodySections.push('');
 
-      // 顶部结构化元数据面板：提问背景 + 核心标签 + 高浓缩 Executive Summary
+      // 顶部结构化元数据面板：主题范畴/提问背景 + 核心标签 + 高浓缩 Executive Summary
       const metaLines: string[] = [];
-      if (dto.userQuery && dto.userQuery.trim()) {
+      if (parsed.topicSummaryScope && String(parsed.topicSummaryScope).trim()) {
+        metaLines.push(`> 🎯 **主题范畴**：${String(parsed.topicSummaryScope).trim()}`);
+      } else if (dto.userQuery && dto.userQuery.trim()) {
         metaLines.push(`> 📌 **提问背景**：${dto.userQuery.trim()}`);
       }
       if (refinedTags.length > 0) {
@@ -498,12 +562,14 @@ export class WorkspaceNoteAiHelper {
         try {
           const folderMatch = text.match(/"folderName"\s*:\s*"([^"]+)"/);
           const titleMatch = text.match(/"title"\s*:\s*"([^"]+)"/);
+          const topicMatch = text.match(/"topicSummaryScope"\s*:\s*"([^"]+)"/);
           const summaryMatch = text.match(/"summary"\s*:\s*"([^"]+)"/);
           const contentMatch = text.match(/"refinedContent"\s*:\s*"([\s\S]*?)"(?:\s*,\s*"\w+"|\s*\})/);
           if (titleMatch && titleMatch[1]) {
             return {
               folderName: folderMatch ? folderMatch[1] : undefined,
               title: titleMatch[1],
+              topicSummaryScope: topicMatch ? topicMatch[1] : undefined,
               summary: summaryMatch ? summaryMatch[1] : undefined,
               refinedContent: contentMatch ? contentMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"') : undefined,
             };

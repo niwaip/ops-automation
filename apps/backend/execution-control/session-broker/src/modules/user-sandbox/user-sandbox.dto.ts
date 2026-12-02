@@ -136,6 +136,11 @@ export class RunHarnessDto {
   @IsBoolean()
   research?: boolean;
 
+  @ApiPropertyOptional({ description: '是否启用个人工作空间知识库检索', default: false })
+  @IsOptional()
+  @IsBoolean()
+  knowledge?: boolean;
+
   @ApiPropertyOptional({ description: '使用的模型名称', default: 'default' })
   @IsOptional()
   @IsString()

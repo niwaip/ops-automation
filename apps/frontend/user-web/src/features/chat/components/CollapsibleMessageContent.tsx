@@ -9,6 +9,7 @@ export interface CollapsibleMessageContentProps {
   role?: string;
   maxCollapsedHeight?: number;
   contentLength?: number;
+  defaultExpanded?: boolean;
 }
 
 export const CollapsibleMessageContent: React.FC<CollapsibleMessageContentProps> = ({
@@ -17,10 +18,11 @@ export const CollapsibleMessageContent: React.FC<CollapsibleMessageContentProps>
   role = 'assistant',
   maxCollapsedHeight = 290,
   contentLength,
+  defaultExpanded = true,
 }) => {
   const contentRef = useRef<HTMLDivElement>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [hasOpenDetails, setHasOpenDetails] = useState(false);
 
   // Only collapse assistant responses

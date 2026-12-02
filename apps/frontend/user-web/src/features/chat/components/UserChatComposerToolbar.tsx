@@ -302,32 +302,34 @@ export const UserChatComposerToolbar: React.FC<UserChatComposerToolbarProps> = (
               />
             </div>
           ) : null}
-          {chatMode === 'task' ? (
-            <div
-              className={styles['user-chat-control-item']}
-              title={
-                workspaceSearchEnabled
+          <div
+            className={styles['user-chat-control-item']}
+            title={
+              chatMode === 'chat'
+                ? workspaceSearchEnabled
+                  ? '个人知识库检索：已开启（提问将自动探查并研读知识库文档，点击关闭）'
+                  : '个人知识库检索：已关闭（默认关闭，点击开启后允许调用知识库文档）'
+                : workspaceSearchEnabled
                   ? '工作空间知识检索：已开启（提问将自动探查并研读空间文档，点击关闭）'
                   : '工作空间知识检索：已关闭（可选开启，开启后提问将自动探查并研读空间文档）'
-              }
-            >
-              <span className={styles['user-chat-control-label']}>
-                {workspaceSearchEnabled ? (
-                  <FolderOpenOutlined style={{ marginRight: 4, color: '#6366f1' }} />
-                ) : (
-                  <FolderOutlined style={{ marginRight: 4 }} />
-                )}
-                <span className={styles['user-chat-control-text']}>知识</span>
-              </span>
-              <Switch
-                size="small"
-                disabled={disabled || isTranscribing || isUploadingFile}
-                checked={workspaceSearchEnabled}
-                onChange={setWorkspaceSearchEnabled}
-                className={styles['user-chat-input-dot-switch']}
-              />
-            </div>
-          ) : null}
+            }
+          >
+            <span className={styles['user-chat-control-label']}>
+              {workspaceSearchEnabled ? (
+                <FolderOpenOutlined style={{ marginRight: 4, color: '#6366f1' }} />
+              ) : (
+                <FolderOutlined style={{ marginRight: 4 }} />
+              )}
+              <span className={styles['user-chat-control-text']}>知识</span>
+            </span>
+            <Switch
+              size="small"
+              disabled={disabled || isTranscribing || isUploadingFile}
+              checked={workspaceSearchEnabled}
+              onChange={setWorkspaceSearchEnabled}
+              className={styles['user-chat-input-dot-switch']}
+            />
+          </div>
         </div>
       </div>
       <div className={styles['user-chat-input-toolbar-spacer']} />

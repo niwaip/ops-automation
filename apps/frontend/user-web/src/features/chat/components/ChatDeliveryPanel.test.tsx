@@ -29,4 +29,56 @@ describe('ChatDeliveryPanel', () => {
     expect(complete).not.toContain('固定正文');
     expect(complete).not.toContain('正在验收');
   });
+  it('excludes search_result and web reference artifacts from generated files panel', () => {
+    const message: any = {
+      role: 'assistant',
+      content: '回答正文，包含参考引用',
+      isStreaming: false,
+      metadata: {
+        mode: 'chat',
+        artifacts: [
+          {
+            type: 'search_result',
+            name: '目标页面: https://global.fujitsu/ja-JP/pr/news/2026/11/25-01',
+            downloadUrl: 'https://global.fujitsu/ja-JP/pr/news/2026/11/25-01',
+            url: 'https://global.fujitsu/ja-JP/pr/news/2026/11/25-01',
+          },
+          {
+            type: 'search_result',
+            name: 'Fujitsu Ltd: Fujitsu expands strategic partnership',
+            downloadUrl: 'https://www.finanznachrichten.de/123.htm',
+            url: 'https://www.finanznachrichten.de/123.htm',
+          },
+        ],
+      },
+    };
+    const rendered = renderToStaticMarkup(<ChatDeliveryPanel message={message} />);
+    expect(rendered).toBe('');
+  });
+  it('only shows physical downloadable files when mixed with search_result artifacts', () => {
+    const message: any = {
+      role: 'assistant',
+      content: '已生成分析报告，并参考了外部新闻',
+      isStreaming: false,
+      metadata: {
+        mode: 'chat',
+        artifacts: [
+          {
+            type: 'search_result',
+            name: '目标页面: https://global.fujitsu/ja-JP/pr/news/2026/11/25-01',
+            downloadUrl: 'https://global.fujitsu/ja-JP/pr/news/2026/11/25-01',
+          },
+          {
+            type: 'file',
+            name: 'Fujitsu_OpenAI_Analysis.docx',
+            downloadUrl: '/api/ai/chat/workspace-files/me/Fujitsu_OpenAI_Analysis.docx',
+          },
+        ],
+      },
+    };
+    const rendered = renderToStaticMarkup(<ChatDeliveryPanel message={message} />);
+    expect(rendered).toContain('生成文件');
+    expect(rendered).toContain('Fujitsu_OpenAI_Analysis.docx');
+    expect(rendered).not.toContain('目标页面');
+  });
 });
