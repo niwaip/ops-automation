@@ -495,8 +495,12 @@ export class UserSandboxDispatcherService {
         }
       }
 
-      // 若用户指令涉及提醒/日程/闹钟，注入数据库中真实的提醒规则列表，防止模型幻觉或无法回答当前列表
-      if (this.reminderBridge && /(?:提醒|日程|闹钟|待办|通知)/.test(body.message)) {
+      // 若用户指令（或上一轮待补全上下文）涉及提醒/日程/闹钟，注入数据库中真实的提醒规则列表，防止模型幻觉或无法回答当前列表
+      const reminderKeywordRe = /(?:提醒|日程|闹钟|待办|通知)/;
+      const recentReminderTurn = (recentHistory || [])
+        .slice(-2)
+        .some((item: any) => reminderKeywordRe.test(String(item?.content || '')));
+      if (this.reminderBridge && (reminderKeywordRe.test(body.message) || recentReminderTurn)) {
         try {
           const list = await this.reminderBridge.listReminders(effectiveUserId);
           if (list && list.length > 0) {

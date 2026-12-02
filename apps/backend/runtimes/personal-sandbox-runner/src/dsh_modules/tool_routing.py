@@ -110,6 +110,7 @@ def _select_native_tools(
     skill_res,
     is_search_intent: bool,
     has_web_search_permission: bool,
+    existing_history=None,
 ) -> list:
     """Selects a small stable tool surface plus intent-scoped capabilities.
 
@@ -117,6 +118,12 @@ def _select_native_tools(
     detection may eagerly fetch obvious live information, but it must never be
     the capability gate: new sites and unfamiliar wording should still work.
     """
+    from .action_protocol import has_explicit_reminder_intent
+
+    has_reminder_context = bool(
+        REMINDER_RE.search(prompt)
+        or has_explicit_reminder_intent(prompt, history=existing_history)
+    )
     if is_network_search_forbidden(prompt):
         has_web_search_permission = False
 
@@ -278,7 +285,7 @@ def _select_native_tools(
     is_search = is_search_intent or getattr(skill_res, "is_research_intent", False)
 
     # 6. 纯查看/审阅/归纳/数据分析意图：限制在只读分析工具面，阻断 patch_file、write_markdown、create_reminders 等副作用写盘工具
-    if not is_modify and skill_res.is_inspect_intent and not (skill_res.is_generate_intent or skill_res.requires_execution):
+    if not is_modify and not has_reminder_context and skill_res.is_inspect_intent and not (skill_res.is_generate_intent or skill_res.requires_execution):
         allowed = {"read_file", "scan_knowledge", "vision_inspect"}
         is_table_or_calc_context = (
             skill_res.skill_id in {"xlsx", "python"}
@@ -300,7 +307,7 @@ def _select_native_tools(
         allowed = {"web_search", "fetch_page"} if has_web_search_permission and not is_network_search_forbidden(prompt) else set()
         if is_weather_inquiry(prompt, skill_res):
             allowed.add("weather")
-        if REMINDER_RE.search(prompt):
+        if has_reminder_context:
             allowed.update({"create_reminders", "update_reminder", "delete_reminder"})
         if skill_res.is_knowledge_intent:
             allowed.update({"scan_knowledge", "read_file"})
@@ -322,7 +329,7 @@ def _select_native_tools(
             allowed.add("scan_knowledge")
         if is_weather_inquiry(prompt, skill_res):
             allowed.add("weather")
-        if REMINDER_RE.search(prompt):
+        if has_reminder_context:
             allowed.update({"create_reminders", "update_reminder", "delete_reminder"})
 
         # 领域与交付物分层授权
@@ -382,7 +389,7 @@ def _select_native_tools(
             allowed.update({"web_search", "fetch_page"})
         if is_weather_inquiry(prompt, skill_res):
             allowed.add("weather")
-        if REMINDER_RE.search(prompt):
+        if has_reminder_context:
             allowed.update({"create_reminders", "update_reminder", "delete_reminder"})
         if requests_markdown_artifact(prompt):
             allowed.add("write_markdown")
@@ -466,9 +473,13 @@ def _is_pure_local_attachment_inspect(
 
 
 def select_active_tools(prompt, skill_res, is_search_intent, has_web_search_permission,
-                        session_files=None, attachment_profiles=None, complete_files=None):
+                        session_files=None, attachment_profiles=None, complete_files=None,
+                        existing_history=None):
     """Merge discovery after every native branch, including document/analysis fast paths."""
-    tools = _select_native_tools(prompt, skill_res, is_search_intent, has_web_search_permission)
+    tools = _select_native_tools(
+        prompt, skill_res, is_search_intent, has_web_search_permission,
+        existing_history=existing_history,
+    )
     from .visual_reading_policy import filter_reading_tools
     tools = filter_reading_tools(
         tools,

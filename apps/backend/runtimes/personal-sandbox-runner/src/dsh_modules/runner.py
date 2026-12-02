@@ -453,6 +453,7 @@ def cmd_run(args):
         session_files=session_files,
         attachment_profiles=attachment_probe.get('profiles', []),
         complete_files=complete_attachment_files,
+        existing_history=existing_history,
     )
     if not retrieval.plan.personal_allowed:
         blocked = {'scan_knowledge'}

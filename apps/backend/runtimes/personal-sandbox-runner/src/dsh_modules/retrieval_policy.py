@@ -19,6 +19,18 @@ EXPLICIT_WEB_RE = re.compile(
     r'\b(?:search (?:the )?(?:web|internet)|look up|browse)\b', re.I)
 PERSONAL_RE = re.compile(r'个人空间|知识库|我的(?:资料|文档|配置|笔记)|内部(?:资料|配置|约定)')
 DEPLOYMENT_RE = re.compile(r'部署|安装|搭建|配置|\b(?:deploy|install|setup|quickstart)\b', re.I)
+SENSITIVE_CREDENTIAL_RE = re.compile(
+    r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\s*(?:----|\|\||::|密码|口令|password)'
+    r'|(?:^|[\s:=])(?:sk-[a-zA-Z0-9]{16,}|ghp_[a-zA-Z0-9]{20,}|glpat-[a-zA-Z0-9_\-]{16,}|AKIA[0-9A-Z]{16})'
+    r'|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+    r'|\b(?:password|passwd|pwd|api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*\S{6,}',
+    re.I,
+)
+
+
+def contains_sensitive_credentials(text: str) -> bool:
+    """Detect raw account credentials, secrets, or tokens that must never be prefetched to external web search."""
+    return bool(text and SENSITIVE_CREDENTIAL_RE.search(text))
 
 
 def is_technical_query(query: str) -> bool:
@@ -62,6 +74,10 @@ def plan_retrieval(prompt: str, *, web_available: bool, routed_search: bool = Fa
     # 2. 检查网络总开关
     if not web_available:
         return RetrievalPlan(False, False, personal_allowed, 'web_unavailable', deployment)
+
+    # 2.5 敏感凭证防外泄门禁：严禁将包含邮箱密码/密钥/Token 的原始消息自动预取发往外网搜索引擎
+    if contains_sensitive_credentials(prompt) or contains_sensitive_credentials(query):
+        return RetrievalPlan(True, False, personal_allowed, 'sensitive_credential_guard', deployment)
 
     # 3. 工作流隔离（无显式联网时优先使用连接的资料源）
     if connected_workflow and not re.search(r'联网|上网|网络|网上|网页|\bweb\b', prompt, re.I):
