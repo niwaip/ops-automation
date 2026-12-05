@@ -146,7 +146,9 @@ describe('WorkspaceKnowledgeGraphService', () => {
     // Only files under folder-saved (recursively) are included; file-outside is excluded
     expect(graph.files.map((f) => f.id)).toEqual(['file-1', 'file-2', 'file-untagged']);
     expect(graph.files[0].folderPath).toBe('沙盒保存内容 (saved) / 20261205_心理学_内心的自洽');
-    expect(graph.files[0].tags).toEqual(['心理学', '自我认知', '个人成长']);
+    expect(graph.files[0].tags).toEqual(['心理学', '个人成长', '自我认知']);
+    expect(graph.folders.map((fl) => fl.id)).toContain('folder-topic');
+    expect(graph.folders.map((fl) => fl.id)).toContain('folder-saved');
 
     // Tags are deduplicated and ranked by document count
     const tagLabels = graph.tags.map((t) => `${t.label}:${t.count}`);
@@ -204,6 +206,46 @@ describe('WorkspaceKnowledgeGraphService', () => {
     expect(graph.stats.truncated).toBe(true);
     expect(graph.stats.totalFiles).toBe(5);
     expect(graph.stats.renderedFiles).toBe(3);
+  });
+
+  it('filters out noisy heuristic fragments like 并在 and full-title tags', async () => {
+    mockPrisma.workspace.findUnique.mockResolvedValue({
+      id: 'ws-1',
+      type: 'personal',
+      ownerUserId: 'user-1',
+    });
+
+    mockPrisma.workspaceNode.findMany.mockResolvedValue([
+      {
+        id: 'file-noisy',
+        parentId: null,
+        name: 'Cordis时空可组合性编程范式：理论、形式化与实现.md',
+        type: 'file',
+        fileSize: BigInt(1000),
+        mimeType: 'text/markdown',
+        storagePath: 'personal/ws-1/noisy.md',
+        digestJson: {
+          summary: 'Cordis 论文解读',
+          keyTopics: [
+            'Cordis时空可组合性编程范式：理论、形式化与实现',
+            '并在',
+            '和次效应',
+            '定义',
+            'Cordis',
+            'HMR',
+          ],
+          cleanedByAi: false,
+        },
+        updatedAt: new Date('2026-12-05T10:00:00Z'),
+      },
+    ]);
+
+    mockStorage.getFile.mockResolvedValue(
+      Buffer.from('---\ntags: ["编程范式", "元框架"]\n---\n正文')
+    );
+
+    const graph = await service.getKnowledgeGraph('ws-1', 'user-1', [], undefined, {});
+    expect(graph.files[0].tags).toEqual(['编程范式', '元框架', 'Cordis', 'HMR']);
   });
 
   it('rejects unauthorized access to another user personal workspace', async () => {

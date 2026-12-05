@@ -315,6 +315,14 @@ export interface KnowledgeGraphFileNode {
   cleanedByAi: boolean;
 }
 
+export interface KnowledgeGraphFolderNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  folderPath: string;
+  fileCount: number;
+}
+
 export interface KnowledgeGraphTagNode {
   id: string;
   label: string;
@@ -330,6 +338,7 @@ export interface WorkspaceKnowledgeGraphResponse {
   workspaceId: string;
   rootFolderId: string | null;
   files: KnowledgeGraphFileNode[];
+  folders?: KnowledgeGraphFolderNode[];
   tags: KnowledgeGraphTagNode[];
   edges: KnowledgeGraphEdge[];
   stats: {

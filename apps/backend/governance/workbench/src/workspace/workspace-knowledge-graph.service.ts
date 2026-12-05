@@ -40,10 +40,19 @@ export interface KnowledgeGraphEdge {
   target: string;
 }
 
+export interface KnowledgeGraphFolderNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  folderPath: string;
+  fileCount: number;
+}
+
 export interface WorkspaceKnowledgeGraphResponse {
   workspaceId: string;
   rootFolderId: string | null;
   files: KnowledgeGraphFileNode[];
+  folders: KnowledgeGraphFolderNode[];
   tags: KnowledgeGraphTagNode[];
   edges: KnowledgeGraphEdge[];
   stats: {
@@ -60,6 +69,16 @@ const DEFAULT_MAX_FILES = 120;
 const DEFAULT_MAX_TAGS = 80;
 const MAX_ALLOWED_FILES = 300;
 const MAX_ALLOWED_TAGS = 200;
+const MAX_TAGS_PER_FILE = 8;
+
+const NOISE_TAG_SET = new Set([
+  '并在', '以及', '通过', '基于', '进行', '可以', '使用', '作为', '为了', '从而', '同时',
+  '没有', '自己', '这个', '那个', '一种', '一些', '所有', '每个', '其中', '其它', '其他',
+  '定义', '机制', '性质', '维度', '中立', '停启', '卸载', '核心思想', '关键设计',
+  '相关', '主要', '包括', '需要', '应该', '如何', '什么', '为什么',
+]);
+
+const NOISE_TAG_PREFIX_REGEX = /^(?:并在|以及|和|与|对|将|把|被|让|使|从|向|每个|所有)/;
 
 @Injectable()
 export class WorkspaceKnowledgeGraphService {
@@ -162,11 +181,16 @@ export class WorkspaceKnowledgeGraphService {
         const digest = (file.digestJson && typeof file.digestJson === 'object'
           ? file.digestJson
           : null) as Record<string, any> | null;
+        const cleanedByAi = Boolean(digest?.cleanedByAi);
         const digestTopics = Array.isArray(digest?.keyTopics)
           ? digest!.keyTopics.map((t: any) => String(t).trim()).filter(Boolean)
           : [];
         const frontmatterTags = await this.readFrontmatterTags(file);
-        const mergedTags = this.dedupeTags([...digestTopics, ...frontmatterTags]);
+        const mergedTags = this.selectCleanGraphTags(
+          digestTopics,
+          frontmatterTags,
+          cleanedByAi
+        );
         const parentFolder = file.parentId ? nodeById.get(file.parentId) : null;
 
         return {
@@ -181,7 +205,7 @@ export class WorkspaceKnowledgeGraphService {
           summary: typeof digest?.summary === 'string' ? digest.summary : null,
           tags: mergedTags,
           hasDigest: Boolean(digest),
-          cleanedByAi: Boolean(digest?.cleanedByAi),
+          cleanedByAi,
         };
       })
     );
@@ -224,10 +248,30 @@ export class WorkspaceKnowledgeGraphService {
 
     const untaggedFiles = enrichedFiles.filter((f) => f.tags.length === 0).length;
 
+    const folderFileCounts = new Map<string, number>();
+    for (const file of enrichedFiles) {
+      if (file.parentId) {
+        folderFileCounts.set(file.parentId, (folderFileCounts.get(file.parentId) || 0) + 1);
+      }
+    }
+    const folders: KnowledgeGraphFolderNode[] = Array.from(folderFileCounts.entries()).map(
+      ([folderId, fileCount]) => {
+        const folder = nodeById.get(folderId);
+        return {
+          id: folderId,
+          name: folder?.name || '根目录',
+          parentId: folder?.parentId || null,
+          folderPath: buildFolderPath(folderId),
+          fileCount,
+        };
+      }
+    );
+
     return {
       workspaceId,
       rootFolderId,
       files: enrichedFiles,
+      folders,
       tags: renderedTags,
       edges,
       stats: {
@@ -315,6 +359,53 @@ export class WorkspaceKnowledgeGraphService {
     } catch {
       return [];
     }
+  }
+
+  private selectCleanGraphTags(
+    digestTopics: string[],
+    frontmatterTags: string[],
+    cleanedByAi: boolean
+  ): string[] {
+    const cleanFrontmatter = this.dedupeTags(frontmatterTags).filter((t) =>
+      this.isMeaningfulTag(t, true)
+    );
+    const cleanDigest = this.dedupeTags(digestTopics).filter((t) =>
+      this.isMeaningfulTag(t, cleanedByAi)
+    );
+
+    if (cleanedByAi) {
+      return this.dedupeTags([...cleanFrontmatter, ...cleanDigest]).slice(0, MAX_TAGS_PER_FILE);
+    }
+
+    // Heuristic digest keyTopics often contain 2-6 char Chinese regex slices (e.g. "并在", "统一上下文范").
+    // Drop 6-char truncated Chinese slices, prioritize FrontMatter + ASCII technical identifiers, and cap total tags.
+    const nonTruncatedDigest = cleanDigest.filter(
+      (t) => !/^[\u4e00-\u9fa5]{6}$/.test(t)
+    );
+    const asciiTechnicalTopics = nonTruncatedDigest.filter((t) =>
+      /^[A-Za-z0-9][A-Za-z0-9._-]{1,24}$/.test(t)
+    );
+    if (cleanFrontmatter.length > 0) {
+      return this.dedupeTags([
+        ...cleanFrontmatter,
+        ...asciiTechnicalTopics,
+        ...nonTruncatedDigest.slice(0, 3),
+      ]).slice(0, MAX_TAGS_PER_FILE);
+    }
+
+    // Without AI cleaning or FrontMatter tags, keep at most 5 clean heuristic tags (prefer technical identifiers)
+    return this.dedupeTags([...asciiTechnicalTopics, ...nonTruncatedDigest]).slice(0, 5);
+  }
+
+  private isMeaningfulTag(raw: string, isCurated: boolean): boolean {
+    const tag = raw.trim();
+    if (tag.length < 2 || tag.length > 24) return false;
+    if (/[：:，,。？！?!、()（）]/.test(tag)) return false;
+    if (NOISE_TAG_SET.has(tag.toLowerCase())) return false;
+    if (!isCurated && /[\u4e00-\u9fa5]/.test(tag) && NOISE_TAG_PREFIX_REGEX.test(tag)) {
+      return false;
+    }
+    return true;
   }
 
   private dedupeTags(rawTags: string[]): string[] {

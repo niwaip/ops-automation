@@ -248,6 +248,106 @@ export function KnowledgeGraphDetailPanel({
     );
   }
 
+  // Folder node selected
+  if (selectedNode.kind === 'folder' && selectedNode.folder) {
+    const folder = selectedNode.folder;
+    const folderFiles = allFiles.filter((f) => (f.parentId || 'folder:root') === folder.id);
+    return (
+      <aside
+        style={{
+          width: 340,
+          flexShrink: 0,
+          borderLeft: '1px solid var(--border-color, rgba(255,255,255,0.08))',
+          background: 'var(--bg-surface, rgba(17, 24, 39, 0.72))',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            padding: '12px 14px',
+            borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.08))',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <FolderOutlined style={{ color: '#fbbf24', flexShrink: 0 }} />
+            <Text strong ellipsis={{ tooltip: folder.name }} style={{ fontSize: 13.5 }}>
+              {folder.name}
+            </Text>
+            <Tag color="gold" bordered={false} style={{ margin: 0 }}>
+              {folderFiles.length} 份
+            </Tag>
+          </div>
+          <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />
+        </div>
+
+        <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            路径：{folder.folderPath}
+          </Text>
+          {folderFiles.length > 0 ? (
+            folderFiles.map((file) => (
+              <div
+                key={file.id}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-color, rgba(255,255,255,0.08))',
+                  background: 'rgba(255,255,255,0.02)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <Text
+                    strong
+                    ellipsis={{ tooltip: file.name }}
+                    style={{ fontSize: 13, cursor: 'pointer' }}
+                    onClick={() => onSelectNodeId(file.id)}
+                  >
+                    {file.name}
+                  </Text>
+                  <Space size={2}>
+                    <Tooltip title="快速预览">
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<EyeOutlined />}
+                        onClick={() => onPreviewFile(toWorkspaceNode(workspaceId, file))}
+                      />
+                    </Tooltip>
+                    <Tooltip title="下载">
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<DownloadOutlined />}
+                        onClick={() => onDownloadFile(toWorkspaceNode(workspaceId, file))}
+                      />
+                    </Tooltip>
+                  </Space>
+                </div>
+                {file.summary && (
+                  <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.5 }}>
+                    {file.summary.slice(0, 100)}
+                    {file.summary.length > 100 ? '...' : ''}
+                  </Text>
+                )}
+              </div>
+            ))
+          ) : (
+            <Empty description="该目录下暂无直接文件" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          )}
+        </div>
+      </aside>
+    );
+  }
+
   // Tag node selected
   const tagNode = selectedNode.tag;
   if (!tagNode) return null;

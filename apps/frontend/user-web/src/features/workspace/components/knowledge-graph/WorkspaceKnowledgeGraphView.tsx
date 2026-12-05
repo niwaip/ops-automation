@@ -1,14 +1,17 @@
 import {
+  FolderOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   ReloadOutlined,
   SearchOutlined,
+  TagOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
   Button,
   Empty,
   Input,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -24,6 +27,7 @@ import { KnowledgeGraphCanvas } from './KnowledgeGraphCanvas';
 import { KnowledgeGraphDetailPanel } from './KnowledgeGraphDetailPanel';
 import {
   computeBipartiteForceLayout,
+  computeFolderHierarchyLayout,
   filterKnowledgeGraphData,
 } from './graphLayout';
 
@@ -43,6 +47,7 @@ export function WorkspaceKnowledgeGraphView({
   onDownloadFile,
 }: WorkspaceKnowledgeGraphViewProps) {
   const queryClient = useQueryClient();
+  const [graphMode, setGraphMode] = useState<'tag' | 'folder'>('tag');
   const [searchQuery, setSearchQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('all');
   const [showUntagged, setShowUntagged] = useState(true);
@@ -98,9 +103,26 @@ export function WorkspaceKnowledgeGraphView({
     });
   }, [graphData, folderFilter, showUntagged, minTagCount]);
 
+  const folderLayout = useMemo(() => {
+    if (graphMode !== 'folder' || !graphData) return null;
+    const scopedFiles =
+      folderFilter === 'all'
+        ? graphData.files
+        : graphData.files.filter((f) => f.folderPath === folderFilter);
+    return computeFolderHierarchyLayout(scopedFiles, graphData.folders || []);
+  }, [graphMode, graphData, folderFilter]);
+
   const positionedNodes = useMemo(
-    () => computeBipartiteForceLayout(filteredData.files, filteredData.tags, filteredData.edges),
-    [filteredData]
+    () =>
+      graphMode === 'folder' && folderLayout
+        ? folderLayout.nodes
+        : computeBipartiteForceLayout(filteredData.files, filteredData.tags, filteredData.edges),
+    [graphMode, folderLayout, filteredData]
+  );
+
+  const activeEdges = useMemo(
+    () => (graphMode === 'folder' && folderLayout ? folderLayout.edges : filteredData.edges),
+    [graphMode, folderLayout, filteredData.edges]
   );
 
   const searchMatchedIds = useMemo(() => {
@@ -182,39 +204,55 @@ export function WorkspaceKnowledgeGraphView({
         }}
       >
         <Space wrap size={8}>
+          <Segmented
+            size="small"
+            value={graphMode}
+            onChange={(val) => {
+              setGraphMode(val as 'tag' | 'folder');
+              setSelectedNodeId(null);
+            }}
+            options={[
+              { value: 'tag', label: '标签关系', icon: <TagOutlined /> },
+              { value: 'folder', label: '目录结构', icon: <FolderOutlined /> },
+            ]}
+          />
           <Input
             allowClear
             size="small"
             prefix={<SearchOutlined />}
-            placeholder="搜索文件或 #标签定位..."
+            placeholder={graphMode === 'folder' ? '搜索文件或目录...' : '搜索文件或 #标签定位...'}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: 200 }}
+            style={{ width: 190 }}
           />
           <Select
             size="small"
             value={folderFilter}
             onChange={setFolderFilter}
             options={folderOptions}
-            style={{ width: 210 }}
+            style={{ width: 200 }}
           />
-          <Select
-            size="small"
-            value={minTagCount}
-            onChange={setMinTagCount}
-            style={{ width: 135 }}
-            options={[
-              { value: 1, label: '全部标签' },
-              { value: 2, label: '仅共享标签 (≥2)' },
-              { value: 3, label: '高频标签 (≥3)' },
-            ]}
-          />
-          <Tooltip title="是否在图谱中显示尚未提取任何标签的孤立文件">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
-              <Switch size="small" checked={showUntagged} onChange={setShowUntagged} />
-              显示未打标文件
-            </span>
-          </Tooltip>
+          {graphMode === 'tag' && (
+            <>
+              <Select
+                size="small"
+                value={minTagCount}
+                onChange={setMinTagCount}
+                style={{ width: 135 }}
+                options={[
+                  { value: 1, label: '全部标签' },
+                  { value: 2, label: '仅共享标签 (≥2)' },
+                  { value: 3, label: '高频标签 (≥3)' },
+                ]}
+              />
+              <Tooltip title="是否在图谱中显示尚未提取任何标签的孤立文件">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+                  <Switch size="small" checked={showUntagged} onChange={setShowUntagged} />
+                  显示未打标文件
+                </span>
+              </Tooltip>
+            </>
+          )}
         </Space>
 
         <Space size={8}>
@@ -286,7 +324,7 @@ export function WorkspaceKnowledgeGraphView({
           <>
             <KnowledgeGraphCanvas
               nodes={positionedNodes}
-              edges={filteredData.edges}
+              edges={activeEdges}
               selectedNodeId={selectedNodeId}
               searchMatchedIds={searchMatchedIds}
               focusNodeId={focusNodeId}
@@ -296,7 +334,7 @@ export function WorkspaceKnowledgeGraphView({
             <KnowledgeGraphDetailPanel
               workspaceId={workspaceId}
               selectedNode={selectedNode}
-              allFiles={filteredData.files}
+              allFiles={graphMode === 'folder' ? (graphData?.files || []) : filteredData.files}
               visibleTagIds={new Set(filteredData.tags.map((t) => t.id))}
               isReadOnly={isReadOnly}
               regeneratingFileId={regeneratingFileId}

@@ -256,6 +256,14 @@ export function KnowledgeGraphCanvas({
                     stroke="#c4b5fd"
                     strokeWidth={isSelected ? 2.2 : 1.2}
                   />
+                ) : node.kind === 'folder' ? (
+                  <circle
+                    r={node.radius}
+                    fill={isSelected || isHighlighted ? '#d97706' : '#f59e0b'}
+                    fillOpacity={0.88}
+                    stroke="#fde68a"
+                    strokeWidth={isSelected ? 2.2 : 1.2}
+                  />
                 ) : (
                   <circle
                     r={node.radius}
@@ -270,12 +278,22 @@ export function KnowledgeGraphCanvas({
                 <text
                   y={node.radius + 14}
                   textAnchor="middle"
-                  fill={node.kind === 'tag' ? '#ddd6fe' : '#e2e8f0'}
-                  fontSize={node.kind === 'tag' ? 12 : 11}
-                  fontWeight={node.kind === 'tag' || isSelected ? 600 : 400}
+                  fill={
+                    node.kind === 'tag'
+                      ? '#ddd6fe'
+                      : node.kind === 'folder'
+                      ? '#fde68a'
+                      : '#e2e8f0'
+                  }
+                  fontSize={node.kind === 'file' ? 11 : 12}
+                  fontWeight={node.kind !== 'file' || isSelected ? 600 : 400}
                   style={{ pointerEvents: 'none' }}
                 >
-                  {node.kind === 'tag' ? `#${shortLabel} (${node.degree})` : shortLabel}
+                  {node.kind === 'tag'
+                    ? `#${shortLabel} (${node.degree})`
+                    : node.kind === 'folder'
+                    ? `📁 ${shortLabel} (${node.degree})`
+                    : shortLabel}
                 </text>
               </g>
             );
@@ -300,6 +318,10 @@ export function KnowledgeGraphCanvas({
           pointerEvents: 'none',
         }}
       >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#f59e0b', display: 'inline-block' }} />
+          目录
+        </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#4f46e5', display: 'inline-block' }} />
           标签 (Tag)
