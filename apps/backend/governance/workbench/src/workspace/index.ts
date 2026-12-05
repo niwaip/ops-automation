@@ -13,3 +13,4 @@ export * from './workspace-artifact-sync.helper';
 export * from './workspace-note-ai.helper';
 export * from './personal-knowledge.service';
 export * from './personal-knowledge-relevance';
+export * from './workspace-knowledge-graph.service';

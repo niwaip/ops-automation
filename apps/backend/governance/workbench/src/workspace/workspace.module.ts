@@ -13,11 +13,13 @@ import { WorkspaceNoteAiHelper } from './workspace-note-ai.helper';
 import { WorkspaceTempCleanerService } from './workspace-temp-cleaner.service';
 import { PersonalKnowledgeController } from './personal-knowledge.controller';
 import { PersonalKnowledgeService } from './personal-knowledge.service';
+import { WorkspaceKnowledgeGraphService } from './workspace-knowledge-graph.service';
 
 @Module({
   controllers: [WorkspaceController, PersonalKnowledgeController],
   providers: [
     PersonalKnowledgeService,
+    WorkspaceKnowledgeGraphService,
     WorkspaceService,
     WorkspaceTempCleanerService,
     WorkspaceNoteService,
@@ -43,6 +45,7 @@ import { PersonalKnowledgeService } from './personal-knowledge.service';
     WorkspaceContentIndexerService,
     WorkspaceSearchService,
     WorkspaceDigestService,
+    WorkspaceKnowledgeGraphService,
     STORAGE_DRIVER,
   ],
 })

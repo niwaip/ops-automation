@@ -479,6 +479,7 @@ export class WorkspaceArtifactSyncHelper {
     // 1) 显式分发的交付产物清单（如 deepseek-harness 的 outboundFiles）
     if (Array.isArray(dataObj.outboundFiles)) {
       for (const item of dataObj.outboundFiles) {
+        if (this.isWebReferenceArtifact(item)) continue;
         const name = item?.fileName || (item?.filePath ? path.basename(item.filePath) : null);
         if (name) {
           foundFiles.add(name);
@@ -506,10 +507,11 @@ export class WorkspaceArtifactSyncHelper {
       }
     }
 
-    // 3) 显式 artifacts / files 列表
+    // 3) 显式 artifacts / files 列表（跳过联网检索参考链接，避免把外部网页抓取成无后缀文件）
     const artifacts = dataObj.artifacts || dataObj.files;
     if (Array.isArray(artifacts)) {
       for (const art of artifacts) {
+        if (this.isWebReferenceArtifact(art)) continue;
         const name =
           typeof art === 'string'
             ? path.basename(art)
@@ -522,6 +524,14 @@ export class WorkspaceArtifactSyncHelper {
         }
       }
     }
+  }
+
+  private isWebReferenceArtifact(art: any): boolean {
+    if (!art || typeof art !== 'object') return false;
+    const type = String(art.type || art.artifactType || '')
+      .trim()
+      .toLowerCase();
+    return ['search_result', 'url', 'link', 'source', 'reference'].includes(type);
   }
 
   /**

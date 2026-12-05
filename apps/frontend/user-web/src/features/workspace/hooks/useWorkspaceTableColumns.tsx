@@ -16,21 +16,15 @@ import {
 import { Button, Popconfirm, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { ContentMatchSnippet, WorkspaceNode } from '../../../api/workspace';
+import { formatBytes, resolveFileTypeLabel } from '../utils/workspaceFormatters';
 import type { WorkspaceColumnWidths } from './useWorkspaceColumnWidths';
 import styles from '../pages/WorkspacePage.module.css';
+
+export { formatBytes, resolveFileTypeLabel };
 
 export interface BreadcrumbItem {
   id: string | null;
   name: string;
-}
-
-export function formatBytes(bytesStr: string | number): string {
-  const bytes = Number(bytesStr);
-  if (!bytes || isNaN(bytes) || bytes <= 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
 export interface SystemFolderMeta {
@@ -331,8 +325,22 @@ export function useWorkspaceTableColumns({
           if (record.type === 'folder') {
             return <Tag bordered={false}>文件夹</Tag>;
           }
-          const ext = (record.name.split('.').pop() || '文件').toUpperCase();
-          return <Tag color="default" bordered={false}>{ext}</Tag>;
+          const ext = resolveFileTypeLabel(record.name, record.mimeType);
+          return (
+            <Tag
+              color="default"
+              bordered={false}
+              style={{
+                maxWidth: '100%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                verticalAlign: 'middle',
+              }}
+            >
+              {ext}
+            </Tag>
+          );
         },
       },
       {
@@ -431,21 +439,21 @@ export function useWorkspaceTableColumns({
                 <Popconfirm
                   title={`确定要删除 "${record.name}" 吗？`}
                   description={record.type === 'folder' ? '文件夹内的所有子文件也将被永久删除！' : undefined}
+                  placement="topRight"
                   overlayStyle={{ maxWidth: 280 }}
                   okText="确定"
                   cancelText="取消"
                   okButtonProps={{ danger: true }}
                   onConfirm={() => onDeleteNode(record)}
                 >
-                  <Tooltip title="删除">
-                    <Button
-                      type="text"
-                      danger
-                      size="small"
-                      className={styles['action-icon-btn']}
-                      icon={<DeleteOutlined />}
-                    />
-                  </Tooltip>
+                  <Button
+                    type="text"
+                    danger
+                    size="small"
+                    aria-label="删除"
+                    className={styles['action-icon-btn']}
+                    icon={<DeleteOutlined />}
+                  />
                 </Popconfirm>
               )}
             </div>

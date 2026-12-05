@@ -560,5 +560,35 @@ describe('WorkspaceNoteService', () => {
     expect(writtenContent).toContain('🎯 **主题范畴**：汇总关于 Ego Lite 浏览器架构、对比测评及 Ubuntu 兼容性的多轮探讨');
     expect(writtenContent).toContain('Ego Lite 架构原理与跨平台兼容性报告');
   });
+
+  it('should skip search_result and web link artifacts during workspace sync', async () => {
+    (axios.get as jest.Mock).mockClear();
+    const synced = await artifactSyncHelper.syncReferencedArtifactsToWorkspace(
+      'user-1',
+      { id: 'ws-1', type: 'personal', usedBytes: BigInt(0), quotaBytes: BigInt(10_000_000) },
+      'folder-1',
+      {
+        title: '什么是内心的自洽',
+        content: '什么是内心的自洽',
+        rawResultData: {
+          artifacts: [
+            {
+              type: 'search_result',
+              name: '自洽，是人生最深層的穩定力量',
+              url: 'https://example.com/article-1',
+            },
+            {
+              type: 'url',
+              name: '参考链接',
+              url: 'https://example.com/article-2',
+            },
+          ],
+        },
+      } as any
+    );
+
+    expect(synced).toEqual([]);
+    expect(axios.get).not.toHaveBeenCalled();
+  });
 });
 

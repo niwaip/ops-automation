@@ -31,6 +31,7 @@ import {
   type FilePreviewResponse,
   type WorkspaceNode,
 } from '../../../api/workspace';
+import { extractFileExtension, resolveFileTypeLabel } from '../utils/workspaceFormatters';
 import styles from './DocumentPreviewModal.module.css';
 
 interface DocumentPreviewModalProps {
@@ -44,7 +45,7 @@ interface DocumentPreviewModalProps {
 
 function getFileType(node: WorkspaceNode | null) {
   if (!node) return { type: 'unknown', ext: '' };
-  const ext = (node.name.split('.').pop() || '').toLowerCase();
+  const ext = extractFileExtension(node.name);
   if (['md', 'markdown'].includes(ext)) return { type: 'markdown', ext };
   if (ext === 'pdf' || node.mimeType === 'application/pdf') return { type: 'pdf', ext };
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp'].includes(ext)) return { type: 'image', ext };
@@ -198,7 +199,7 @@ export function DocumentPreviewModal({
                 ? 'HTML 交互应用'
                 : fileType === 'image'
                 ? '图像'
-                : (ext || '文本').toUpperCase()}
+                : resolveFileTypeLabel(node?.name || '', node?.mimeType)}
             </Tag>
           </div>
 

@@ -27,11 +27,15 @@ SearchFilesQueryDto,
 TempCleanupDto,
 } from './dto/workspace.dto';
 import { WorkspaceService } from './workspace.service';
+import { WorkspaceKnowledgeGraphService } from './workspace-knowledge-graph.service';
 
 @ApiTags('Workspaces')
 @Controller('workspaces')
 export class WorkspaceController {
-  constructor(private readonly workspaceService: WorkspaceService) {}
+  constructor(
+    private readonly workspaceService: WorkspaceService,
+    private readonly knowledgeGraphService: WorkspaceKnowledgeGraphService
+  ) {}
 
   private extractAuth(req: any) {
     const userId = req.user?.id || req.user?.userId || 'anonymous';
@@ -171,6 +175,29 @@ export class WorkspaceController {
       userId,
       userRoles,
       departmentId
+    );
+  }
+
+  @Get(':workspaceId/knowledge-graph')
+  @ApiOperation({ summary: '获取指定工作空间或子目录的文档-标签知识关系图谱' })
+  async getKnowledgeGraph(
+    @Request() req: any,
+    @Param('workspaceId') workspaceId: string,
+    @Query('parentId') parentId?: string,
+    @Query('maxFiles') maxFiles?: string,
+    @Query('maxTags') maxTags?: string
+  ) {
+    const { userId, departmentId, userRoles } = this.extractAuth(req);
+    return await this.knowledgeGraphService.getKnowledgeGraph(
+      workspaceId,
+      userId,
+      userRoles,
+      departmentId,
+      {
+        parentId: parentId || undefined,
+        maxFiles: maxFiles ? parseInt(maxFiles, 10) : undefined,
+        maxTags: maxTags ? parseInt(maxTags, 10) : undefined,
+      }
     );
   }
 

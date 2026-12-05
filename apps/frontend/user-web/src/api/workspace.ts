@@ -286,4 +286,58 @@ export const workspaceApi = {
   }> => {
     return await apiClient.post(`/workspaces/${workspaceId}/temp-cleanup`, options || {});
   },
+
+  getKnowledgeGraph: async (
+    workspaceId: string,
+    params?: { parentId?: string | null; maxFiles?: number; maxTags?: number }
+  ): Promise<WorkspaceKnowledgeGraphResponse> => {
+    const query = new URLSearchParams();
+    if (params?.parentId) query.set('parentId', params.parentId);
+    if (params?.maxFiles) query.set('maxFiles', String(params.maxFiles));
+    if (params?.maxTags) query.set('maxTags', String(params.maxTags));
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return await apiClient.get(`/workspaces/${workspaceId}/knowledge-graph${qs}`);
+  },
 };
+
+export interface KnowledgeGraphFileNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  folderName: string;
+  folderPath: string;
+  fileSize: string;
+  mimeType: string | null;
+  updatedAt: string;
+  summary: string | null;
+  tags: string[];
+  hasDigest: boolean;
+  cleanedByAi: boolean;
+}
+
+export interface KnowledgeGraphTagNode {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+}
+
+export interface WorkspaceKnowledgeGraphResponse {
+  workspaceId: string;
+  rootFolderId: string | null;
+  files: KnowledgeGraphFileNode[];
+  tags: KnowledgeGraphTagNode[];
+  edges: KnowledgeGraphEdge[];
+  stats: {
+    totalFiles: number;
+    renderedFiles: number;
+    untaggedFiles: number;
+    totalTags: number;
+    renderedTags: number;
+    truncated: boolean;
+  };
+}
