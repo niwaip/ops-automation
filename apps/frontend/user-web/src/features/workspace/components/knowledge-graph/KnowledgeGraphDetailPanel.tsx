@@ -22,7 +22,7 @@ interface KnowledgeGraphDetailPanelProps {
   workspaceId: string;
   selectedNode: PositionedGraphNode | null;
   allFiles: KnowledgeGraphFileNode[];
-  visibleTagIds: Set<string>;
+  visibleTagIds?: Set<string>;
   isReadOnly: boolean;
   regeneratingFileId: string | null;
   onClose: () => void;
@@ -167,7 +167,7 @@ export function KnowledgeGraphDetailPanel({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {file.tags.map((tag) => {
                   const tagId = `tag:${tag.toLowerCase()}`;
-                  const isVisibleInGraph = visibleTagIds.has(tagId);
+                  const isVisibleInGraph = Boolean(visibleTagIds?.has(tagId));
                   return (
                     <Tag
                       key={tag}
