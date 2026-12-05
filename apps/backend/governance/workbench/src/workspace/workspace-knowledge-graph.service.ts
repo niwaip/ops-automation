@@ -78,6 +78,10 @@ const NOISE_TAG_SET = new Set([
   '相关', '主要', '包括', '需要', '应该', '如何', '什么', '为什么',
 ]);
 
+const ALLOWED_TWO_CHAR_ACRONYMS = new Set([
+  'ai', 'os', 'ui', 'ux', 'db', 'qa', 'hr', 'pr', 'it', 'ci', 'cd', 'io', 'js', 'ts', 'py', 'go',
+]);
+
 const NOISE_TAG_PREFIX_REGEX = /^(?:并在|以及|和|与|对|将|把|被|让|使|从|向|每个|所有)/;
 
 @Injectable()
@@ -400,6 +404,9 @@ export class WorkspaceKnowledgeGraphService {
   private isMeaningfulTag(raw: string, isCurated: boolean): boolean {
     const tag = raw.trim();
     if (tag.length < 2 || tag.length > 24) return false;
+    if (/^[A-Za-z0-9]{2}$/.test(tag) && !ALLOWED_TWO_CHAR_ACRONYMS.has(tag.toLowerCase())) {
+      return false;
+    }
     if (/[：:，,。？！?!、()（）]/.test(tag)) return false;
     if (NOISE_TAG_SET.has(tag.toLowerCase())) return false;
     if (!isCurated && /[\u4e00-\u9fa5]/.test(tag) && NOISE_TAG_PREFIX_REGEX.test(tag)) {

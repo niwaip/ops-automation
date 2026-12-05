@@ -50,8 +50,8 @@ export function WorkspaceKnowledgeGraphView({
   const [graphMode, setGraphMode] = useState<'tag' | 'folder'>('tag');
   const [searchQuery, setSearchQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('all');
-  const [showUntagged, setShowUntagged] = useState(true);
-  const [minTagCount, setMinTagCount] = useState<number>(1);
+  const [showUntagged, setShowUntagged] = useState(false);
+  const [minTagCount, setMinTagCount] = useState<number>(2);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
@@ -82,6 +82,13 @@ export function WorkspaceKnowledgeGraphView({
     setSelectedNodeId(null);
     setFocusNodeId(null);
   }, [workspaceId, currentFolderId]);
+
+  // If the current scope has no shared tags (>= 2), automatically fall back to 1 so the canvas isn't empty
+  useEffect(() => {
+    if (!graphData) return;
+    const hasSharedTag = graphData.tags.some((t) => t.count >= 2);
+    setMinTagCount(hasSharedTag ? 2 : 1);
+  }, [graphData]);
 
   const folderOptions = useMemo(() => {
     if (!graphData) return [];
