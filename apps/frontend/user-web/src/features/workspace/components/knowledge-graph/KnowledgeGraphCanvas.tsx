@@ -276,7 +276,7 @@ export function KnowledgeGraphCanvas({
                 )}
 
                 <text
-                  y={node.radius + 14}
+                  y={node.radius + 11}
                   textAnchor="middle"
                   fill={
                     node.kind === 'tag'
@@ -285,7 +285,7 @@ export function KnowledgeGraphCanvas({
                       ? '#fde68a'
                       : '#e2e8f0'
                   }
-                  fontSize={node.kind === 'file' ? 11 : 12}
+                  fontSize={node.kind === 'file' ? 10 : 11}
                   fontWeight={node.kind !== 'file' || isSelected ? 600 : 400}
                   style={{ pointerEvents: 'none' }}
                 >

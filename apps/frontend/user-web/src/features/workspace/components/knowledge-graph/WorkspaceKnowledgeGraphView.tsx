@@ -50,7 +50,7 @@ export function WorkspaceKnowledgeGraphView({
   const [graphMode, setGraphMode] = useState<'tag' | 'folder'>('tag');
   const [searchQuery, setSearchQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('all');
-  const [showUntagged, setShowUntagged] = useState(false);
+  const [showUntagged, setShowUntagged] = useState(true);
   const [minTagCount, setMinTagCount] = useState<number>(2);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);

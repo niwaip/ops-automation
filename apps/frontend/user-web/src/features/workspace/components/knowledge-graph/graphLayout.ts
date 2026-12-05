@@ -64,15 +64,8 @@ export function filterKnowledgeGraphData(
     (e) => allowedFileIds.has(e.source) && visibleTagIds.has(e.target)
   );
 
-  // If minTagCount > 1 hid some tags, keep files that either still have a visible edge or (if showUntagged) had 0 tags originally
-  const filesWithVisibleEdge = new Set(visibleEdges.map((e) => e.source));
-  const visibleFiles = folderFiles.filter((f) => {
-    if (!allowedFileIds.has(f.id)) return false;
-    if (options.minTagCount > 1) {
-      return filesWithVisibleEdge.has(f.id) || (options.showUntagged && f.tags.length === 0);
-    }
-    return true;
-  });
+  // Keep all allowed files visible even when minTagCount > 1 so standalone documents remain accessible for lookup
+  const visibleFiles = folderFiles.filter((f) => allowedFileIds.has(f.id));
 
   return {
     files: visibleFiles,
@@ -99,14 +92,14 @@ export function computeBipartiteForceLayout(
   const tagCount = Math.max(1, tags.length);
   tags.forEach((tag, idx) => {
     const angle = (2 * Math.PI * idx) / tagCount;
-    const ringRadius = Math.min(width, height) * 0.22;
+    const ringRadius = Math.min(width, height) * 0.24;
     const node: PositionedGraphNode = {
       id: tag.id,
       kind: 'tag',
       label: tag.label,
       x: cx + Math.cos(angle) * ringRadius,
       y: cy + Math.sin(angle) * ringRadius,
-      radius: Math.min(28, 13 + Math.sqrt(tag.count) * 4),
+      radius: Math.min(18, 8 + Math.sqrt(tag.count) * 2.4),
       degree: tag.count,
       tag,
     };
@@ -118,14 +111,14 @@ export function computeBipartiteForceLayout(
   files.forEach((file, idx) => {
     const angle = (2 * Math.PI * idx) / fileCount + 0.3;
     const isUntagged = file.tags.length === 0;
-    const ringRadius = Math.min(width, height) * (isUntagged ? 0.43 : 0.34);
+    const ringRadius = Math.min(width, height) * (isUntagged ? 0.48 : 0.38);
     const node: PositionedGraphNode = {
       id: file.id,
       kind: 'file',
       label: file.name,
       x: cx + Math.cos(angle) * ringRadius,
       y: cy + Math.sin(angle) * ringRadius,
-      radius: 11,
+      radius: 6.5,
       degree: file.tags.length,
       file,
     };
@@ -141,10 +134,10 @@ export function computeBipartiteForceLayout(
   nodes.forEach((n, i) => idxMap.set(n.id, i));
 
   const iterations = Math.min(120, Math.max(50, nodes.length * 2));
-  const repulsion = 3400;
-  const springLength = 105;
-  const springStrength = 0.06;
-  const centerGravity = 0.025;
+  const repulsion = 4200;
+  const springLength = 120;
+  const springStrength = 0.055;
+  const centerGravity = 0.018;
   const damping = 0.82;
 
   for (let iter = 0; iter < iterations; iter++) {
@@ -249,7 +242,7 @@ export function computeFolderHierarchyLayout(
       label: folder.name,
       x: cx + Math.cos(angle) * folderRing,
       y: cy + Math.sin(angle) * folderRing,
-      radius: Math.min(26, 14 + Math.sqrt(folder.fileCount) * 3.5),
+      radius: Math.min(18, 9 + Math.sqrt(folder.fileCount) * 2.2),
       degree: folder.fileCount,
       folder,
     });
@@ -263,7 +256,7 @@ export function computeFolderHierarchyLayout(
       label: file.name,
       x: cx + Math.cos(angle) * fileRing,
       y: cy + Math.sin(angle) * fileRing,
-      radius: 10,
+      radius: 6.5,
       degree: file.tags.length,
       file,
     });
