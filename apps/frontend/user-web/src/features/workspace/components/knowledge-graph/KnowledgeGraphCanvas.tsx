@@ -85,13 +85,15 @@ export function KnowledgeGraphCanvas({
   }, [activeHighlightId, edges]);
 
   const handleWheel = useCallback((e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
+    const rect = e.currentTarget?.getBoundingClientRect() ?? containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
     setTransform((prev) => {
       const nextScale = Math.min(2.8, Math.max(0.35, prev.scale * factor));
-      const rect = e.currentTarget.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+      const mouseX = clientX - rect.left;
+      const mouseY = clientY - rect.top;
       const ratio = nextScale / prev.scale;
       return {
         scale: nextScale,
