@@ -56,9 +56,12 @@ export class WorkspaceNoteService {
             .replace(/^[#\-*>\s]+/, '')
             .replace(/\s+/g, ' ')
             .trim();
+          const strippedLeadingDecor = cand.replace(/^[^\p{L}\p{N}]+/u, '').trim();
           if (
             cand.length >= 3 &&
-            !/^(?:核心要点与记录|核心要点|要点总结|目录|引言|概述|总结|归纳|简介|详情)$/.test(cand)
+            !/^(?:核心要点与记录|核心要点|要点总结|核心定位对比|核心结论|对比分析|详细对比|总结建议|目录|引言|概述|总结|归纳|简介|详情)$/.test(
+              strippedLeadingDecor
+            )
           ) {
             return cand.length > 50 ? `${cand.slice(0, 50)}` : cand;
           }

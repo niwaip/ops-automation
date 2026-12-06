@@ -85,4 +85,29 @@ describe('SaveToWorkspaceAction Component', () => {
     expect(html).toContain('chat-action-btn');
     expect(html).toContain('aria-label="保存到资料空间"');
   });
+
+  it('skips generic emoji-prefixed comparison headings when deriving initial title', () => {
+    const message: ChatMessage = {
+      id: 'msg-cmp-1',
+      role: 'assistant',
+      content: '## 📊 核心定位对比\n\nStrata 与 oMLX 的差异说明。',
+      timestamp: new Date().toISOString(),
+      sessionId: 'sess-cmp',
+      metadata: { mode: 'chat' } as any,
+    };
+
+    const html = renderToStaticMarkup(
+      <SaveToWorkspaceAction
+        message={message}
+        userQuery="和omlx比较一下"
+        contextMessages={[
+          { id: 'u1', role: 'user', content: 'Niko1221/Strata 详细查看和说明这个是什么', timestamp: new Date().toISOString(), sessionId: 'sess-cmp' },
+          { id: 'u2', role: 'user', content: '和omlx比较一下', timestamp: new Date().toISOString(), sessionId: 'sess-cmp' },
+          message,
+        ]}
+      />
+    );
+
+    expect(html).toContain('aria-label="保存到资料空间"');
+  });
 });

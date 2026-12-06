@@ -68,9 +68,12 @@ export function SaveToWorkspaceAction({
             .replace(/^[#\-*>\s]+/, '')
             .replace(/\s+/g, ' ')
             .trim();
+          const strippedLeadingDecor = cand.replace(/^[^\p{L}\p{N}]+/u, '').trim();
           if (
             cand.length >= 3 &&
-            !/^(?:核心要点与记录|核心要点|要点总结|目录|引言|概述|总结|归纳|简介|详情)$/.test(cand)
+            !/^(?:核心要点与记录|核心要点|要点总结|核心定位对比|核心结论|对比分析|详细对比|总结建议|目录|引言|概述|总结|归纳|简介|详情)$/.test(
+              strippedLeadingDecor
+            )
           ) {
             return cand.length > 35 ? `${cand.slice(0, 35)}` : cand;
           }
@@ -203,7 +206,7 @@ export function SaveToWorkspaceAction({
       if (Array.isArray(contextMessages) && contextMessages.length > 0) {
         const targetIdx = contextMessages.findIndex((m) => m.id === message.id);
         const sliceEnd = targetIdx >= 0 ? Math.min(contextMessages.length, targetIdx + 5) : contextMessages.length;
-        const sliceStart = Math.max(0, targetIdx >= 0 ? targetIdx - 15 : 0);
+        const sliceStart = Math.max(0, targetIdx >= 0 ? targetIdx - 25 : 0);
         const candidateSlice = contextMessages.slice(sliceStart, sliceEnd);
 
         cleanedContext = candidateSlice.map((m) => {
