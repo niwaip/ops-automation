@@ -11,7 +11,13 @@ import type { CollaboratorUser } from '../../../api/workbenchCoordination';
 import { useChatComposerHistory } from '../hooks/useChatComposerHistory';
 import { useChatSpeechRecorder } from '../hooks/useChatSpeechRecorder';
 import { SlashCommandDropdown } from './SlashCommandDropdown';
-import { isWorkSlashCommand, isPersonalSlashCommand, type SlashCommandDefinition } from '../lib/slashCommands';
+import {
+  isWorkSlashCommand,
+  isPersonalSlashCommand,
+  registerDynamicPersonalSlashCommands,
+  type SlashCommandDefinition,
+} from '../lib/slashCommands';
+import { aiApi } from '../../../api/ai';
 import type { WorkspaceNode } from '../../../api/workspace';
 import { shouldSubmitChatComposerOnEnter } from '../lib/chatComposerKeyboard';
 import { MAX_CHAT_UPLOAD_FILE_SIZE, uploadChatFile } from '../lib/chatComposerMedia';
@@ -141,6 +147,19 @@ export function UserChatComposer(props: UserChatComposerProps) {
 
   const taskContext = useChatStore((state) => state.taskContext);
   const setTaskContext = useChatStore((state) => state.setTaskContext);
+  const draftFiles = useChatStore((state) => state.draftFiles);
+  const clearDraftFiles = useChatStore((state) => state.clearDraftFiles);
+
+  // 自动将外部引用传入的文档载入输入框附件栏
+  useEffect(() => {
+    if (!draftFiles || draftFiles.length === 0) return;
+    setUploadedFiles(draftFiles);
+    clearDraftFiles();
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [draftFiles, clearDraftFiles]);
 
   // 自动将任务上下文关联的文档载入为附件
   useEffect(() => {
@@ -350,6 +369,24 @@ export function UserChatComposer(props: UserChatComposerProps) {
   const [slashQuery, setSlashQuery] = useState('');
   const [slashIndex, setSlashIndex] = useState(0);
   const [filteredSlashCommands, setFilteredSlashCommands] = useState<SlashCommandDefinition[]>([]);
+  const [dynamicPersonalCommands, setDynamicPersonalCommands] = useState<SlashCommandDefinition[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    aiApi
+      .listSlashCommands('chat')
+      .then((cmds) => {
+        if (!active || !Array.isArray(cmds) || cmds.length === 0) return;
+        const registered = registerDynamicPersonalSlashCommands(cmds);
+        setDynamicPersonalCommands(registered);
+      })
+      .catch(() => {
+        // Offline or non-authenticated fallback uses static built-in defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSelectSlashCommand = useCallback(
     (cmd: SlashCommandDefinition) => {
@@ -487,7 +524,7 @@ export function UserChatComposer(props: UserChatComposerProps) {
       );
       return;
     }
-    if (chatMode === 'task' && isPersonalSlashCommand(trimmed)) {
+    if (chatMode === 'task' && isPersonalSlashCommand(trimmed, dynamicPersonalCommands)) {
       void antdMessage.warning(
         '提示：/ppt、/research 等为个人模式专属指令。如需体验深度技术调研或PPT生成，请在左下方切换至「个人模式」。'
       );
@@ -628,6 +665,7 @@ export function UserChatComposer(props: UserChatComposerProps) {
         searchQuery={slashQuery}
         selectedIndex={slashIndex}
         chatMode={chatMode}
+        extraPersonalCommands={dynamicPersonalCommands}
         onHoverIndex={setSlashIndex}
         onFilteredCommandsChange={setFilteredSlashCommands}
         onSelect={handleSelectSlashCommand}

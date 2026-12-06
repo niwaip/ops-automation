@@ -798,6 +798,7 @@ export function WorkspacePage() {
           {viewMode === 'graph' && currentWorkspace?.id ? (
             <WorkspaceKnowledgeGraphView
               workspaceId={currentWorkspace.id}
+              workspaceType={currentWorkspace.type}
               currentFolderId={currentFolderId}
               isReadOnly={isReadOnly}
               onPreviewFile={(file) => void handlePreviewNode(file)}

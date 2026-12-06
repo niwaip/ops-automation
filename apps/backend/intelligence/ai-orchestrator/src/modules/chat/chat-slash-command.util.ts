@@ -54,10 +54,28 @@ export const PERSONAL_SLASH_COMMAND_REGEX =
   /^\s*\/(?:ppt|slides|deck|research|deepsearch|last30days|调研|excel|xlsx|table|表格|word|docx|pdf|form|image|draw|生图|design|ui|prototype|report)(?:\s+|$)([\s\S]*)/i;
 
 /**
- * 检测消息是否为个人沙箱专属的 Slash 指令
+ * 检测消息是否为个人沙箱专属的 Slash 指令（支持内置指令及业务技能动态声明的自定义 Slash 指令）
  */
-export function isPersonalSlashCommand(text: string): boolean {
-  return PERSONAL_SLASH_COMMAND_REGEX.test(text || '');
+export function isPersonalSlashCommand(
+  text: string,
+  extraCommands?: Array<{ command: string; aliases?: string[] }>
+): boolean {
+  const value = text || '';
+  if (PERSONAL_SLASH_COMMAND_REGEX.test(value)) {
+    return true;
+  }
+  if (!extraCommands || extraCommands.length === 0) {
+    return false;
+  }
+  const match = value.trim().match(/^[/、]([^\s/、]+)(?:\s+|$)/);
+  const rawToken = match?.[1];
+  if (!rawToken) return false;
+  const token = `/${rawToken.toLowerCase()}`;
+  return extraCommands.some((item) => {
+    const main = String(item.command || '').trim().toLowerCase();
+    if (main === token) return true;
+    return (item.aliases || []).some((a) => String(a || '').trim().toLowerCase() === token);
+  });
 }
 
 export function parseChatSlashCommand(

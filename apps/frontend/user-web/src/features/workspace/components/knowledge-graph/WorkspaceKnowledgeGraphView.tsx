@@ -13,16 +13,20 @@ import {
   Input,
   Segmented,
   Select,
-  Space,
   Spin,
   Switch,
-  Tag,
   Tooltip,
   message as antdMessage,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from 'react-query';
-import { workspaceApi, type WorkspaceNode } from '../../../../api/workspace';
+import {
+  workspaceApi,
+  type KnowledgeGraphFileNode,
+  type WorkspaceNode,
+  type WorkspaceSummary,
+} from '../../../../api/workspace';
+import { useChatStore } from '../../../chat';
 import { KnowledgeGraphCanvas } from './KnowledgeGraphCanvas';
 import { KnowledgeGraphDetailPanel } from './KnowledgeGraphDetailPanel';
 import {
@@ -30,9 +34,11 @@ import {
   computeFolderHierarchyLayout,
   filterKnowledgeGraphData,
 } from './graphLayout';
+import { buildTagReferenceFiles, resolveReferenceChatMode } from './graphReferences';
 
 interface WorkspaceKnowledgeGraphViewProps {
   workspaceId: string;
+  workspaceType?: WorkspaceSummary['type'];
   currentFolderId: string | null;
   isReadOnly: boolean;
   onPreviewFile: (node: WorkspaceNode) => void;
@@ -41,6 +47,7 @@ interface WorkspaceKnowledgeGraphViewProps {
 
 export function WorkspaceKnowledgeGraphView({
   workspaceId,
+  workspaceType,
   currentFolderId,
   isReadOnly,
   onPreviewFile,
@@ -168,10 +175,14 @@ export function WorkspaceKnowledgeGraphView({
     async (fileId: string) => {
       setRegeneratingFileId(fileId);
       try {
-        await workspaceApi.regenerateDigest(workspaceId, fileId, { useAi: true });
-        void antdMessage.success('已重新生成摘要与知识标签');
-        await refetch();
-        void queryClient.invalidateQueries('workspace-nodes');
+        const res = await workspaceApi.regenerateDigest(workspaceId, fileId, { useAi: true });
+        if (!res?.digest) {
+          void antdMessage.warning('未能从该文件中提取到可用于生成标签的内容');
+        } else {
+          void antdMessage.success('已重新生成摘要与知识标签');
+          await refetch();
+          void queryClient.invalidateQueries('workspace-nodes');
+        }
       } catch (err: unknown) {
         void antdMessage.error(err instanceof Error ? err.message : '生成标签失败');
       } finally {
@@ -179,6 +190,24 @@ export function WorkspaceKnowledgeGraphView({
       }
     },
     [workspaceId, refetch, queryClient]
+  );
+
+  const handleQuoteTagFiles = useCallback(
+    (tagLabel: string, files: KnowledgeGraphFileNode[]) => {
+      if (files.length === 0) return;
+      const resolvedWorkspaceType = workspaceType || graphData?.workspaceType || 'personal';
+      const quotedFiles = buildTagReferenceFiles(workspaceId, files, resolvedWorkspaceType);
+      const targetMode = resolveReferenceChatMode(resolvedWorkspaceType);
+      if (isFullscreen) {
+        setIsFullscreen(false);
+      }
+      useChatStore.getState().openWithReferences({
+        files: quotedFiles,
+        mode: targetMode,
+      });
+      void antdMessage.success(`已引用 #${tagLabel} 关联的 ${quotedFiles.length} 篇文档，请开始对话`);
+    },
+    [graphData?.workspaceType, isFullscreen, workspaceId, workspaceType]
   );
 
   return (
@@ -200,17 +229,28 @@ export function WorkspaceKnowledgeGraphView({
       {/* Graph Toolbar */}
       <div
         style={{
-          padding: '10px 14px',
+          padding: '8px 12px',
           borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.08))',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-          background: 'var(--bg-surface, rgba(17, 24, 39, 0.72))',
+          flexWrap: 'nowrap',
+          gap: 8,
+          overflowX: 'auto',
+          background: 'var(--bg-surface, rgba(17, 24, 39, 0.78))',
+          backdropFilter: 'blur(8px)',
         }}
       >
-        <Space wrap size={8}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'nowrap',
+            gap: 6,
+            flex: '1 1 auto',
+            minWidth: 0,
+          }}
+        >
           <Segmented
             size="small"
             value={graphMode}
@@ -219,25 +259,26 @@ export function WorkspaceKnowledgeGraphView({
               setSelectedNodeId(null);
             }}
             options={[
-              { value: 'tag', label: '标签关系', icon: <TagOutlined /> },
-              { value: 'folder', label: '目录结构', icon: <FolderOutlined /> },
+              { value: 'tag', label: '标签', icon: <TagOutlined /> },
+              { value: 'folder', label: '目录', icon: <FolderOutlined /> },
             ]}
           />
           <Input
             allowClear
             size="small"
-            prefix={<SearchOutlined />}
-            placeholder={graphMode === 'folder' ? '搜索文件或目录...' : '搜索文件或 #标签定位...'}
+            prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
+            placeholder={graphMode === 'folder' ? '搜索目录/文件' : '搜索文件/#标签'}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: 190 }}
+            style={{ width: 148, flexShrink: 0 }}
           />
           <Select
             size="small"
             value={folderFilter}
             onChange={setFolderFilter}
             options={folderOptions}
-            style={{ width: 200 }}
+            popupMatchSelectWidth={false}
+            style={{ width: 132, flexShrink: 0 }}
           />
           {graphMode === 'tag' && (
             <>
@@ -245,54 +286,95 @@ export function WorkspaceKnowledgeGraphView({
                 size="small"
                 value={minTagCount}
                 onChange={setMinTagCount}
-                style={{ width: 135 }}
+                popupMatchSelectWidth={false}
+                style={{ width: 106, flexShrink: 0 }}
                 options={[
                   { value: 1, label: '全部标签' },
-                  { value: 2, label: '仅共享标签 (≥2)' },
-                  { value: 3, label: '高频标签 (≥3)' },
+                  { value: 2, label: '共享 ≥2' },
+                  { value: 3, label: '高频 ≥3' },
                 ]}
               />
               <Tooltip title="是否在图谱中显示尚未提取任何标签的孤立文件">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    height: 24,
+                    padding: '0 7px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border-color, rgba(255,255,255,0.1))',
+                    background: 'rgba(255, 255, 255, 0.03)',
+                    fontSize: 12,
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
                   <Switch size="small" checked={showUntagged} onChange={setShowUntagged} />
-                  显示未打标文件
-                </span>
+                  未靶标
+                </label>
               </Tooltip>
             </>
           )}
-        </Space>
+        </div>
 
-        <Space size={8}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            marginLeft: 'auto',
+            flexShrink: 0,
+          }}
+        >
           {graphData && (
-            <Space size={4}>
-              <Tag color="blue" bordered={false} style={{ margin: 0 }}>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                height: 24,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: '1px solid var(--border-color, rgba(255,255,255,0.08))',
+                background: 'rgba(15, 23, 42, 0.45)',
+                fontSize: 12,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span style={{ color: '#60a5fa', fontWeight: 500 }}>
                 {filteredData.files.length} 文档
-              </Tag>
-              <Tag color="purple" bordered={false} style={{ margin: 0 }}>
+              </span>
+              <span style={{ color: 'rgba(255,255,255,0.2)' }}>·</span>
+              <span style={{ color: '#c084fc', fontWeight: 500 }}>
                 {filteredData.tags.length} 标签
-              </Tag>
-              <Tag bordered={false} style={{ margin: 0 }}>
+              </span>
+              <span style={{ color: 'rgba(255,255,255,0.2)' }}>·</span>
+              <span style={{ color: 'var(--text-secondary)' }}>
                 {filteredData.edges.length} 关联
-              </Tag>
-            </Space>
+              </span>
+            </div>
           )}
           <Tooltip title="重置视角与节点位置">
             <Button
               size="small"
               icon={<ReloadOutlined />}
               onClick={() => setResetSignal((s) => s + 1)}
-            >
-              重置视角
-            </Button>
+              aria-label="重置视角"
+            />
           </Tooltip>
-          <Button
-            size="small"
-            icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-            onClick={() => setIsFullscreen((f) => !f)}
-          >
-            {isFullscreen ? '退出全屏' : '全屏'}
-          </Button>
-        </Space>
+          <Tooltip title={isFullscreen ? '退出全屏' : '全屏'}>
+            <Button
+              size="small"
+              icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              onClick={() => setIsFullscreen((f) => !f)}
+              aria-label={isFullscreen ? '退出全屏' : '全屏'}
+            />
+          </Tooltip>
+        </div>
       </div>
 
       {graphData?.stats.truncated && (
@@ -350,6 +432,7 @@ export function WorkspaceKnowledgeGraphView({
               onPreviewFile={onPreviewFile}
               onDownloadFile={onDownloadFile}
               onRegenerateTags={handleRegenerateTags}
+              onQuoteTagFiles={handleQuoteTagFiles}
             />
           </>
         )}

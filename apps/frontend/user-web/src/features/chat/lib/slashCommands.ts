@@ -182,6 +182,66 @@ export const PERSONAL_SLASH_COMMANDS: SlashCommandDefinition[] = [
 ];
 
 /**
+ * 业务技能声明式动态 Slash 指令注册表（个人模式）
+ */
+let dynamicPersonalSlashCommands: SlashCommandDefinition[] = [];
+
+function normalizeSlashCmd(raw: string): string {
+  const clean = String(raw || '')
+    .trim()
+    .replace(/^[/、／]+/, '')
+    .toLowerCase();
+  return clean ? `/${clean}` : '';
+}
+
+export function registerDynamicPersonalSlashCommands(
+  commands: SlashCommandDefinition[]
+): SlashCommandDefinition[] {
+  const deduped = new Map<string, SlashCommandDefinition>();
+  for (const item of commands || []) {
+    const cmd = normalizeSlashCmd(item.command);
+    if (!cmd) continue;
+    const aliases = Array.from(
+      new Set(
+        (item.aliases || [])
+          .map((a) => normalizeSlashCmd(a))
+          .filter((a) => a && a !== cmd)
+      )
+    );
+    deduped.set(cmd, {
+      ...item,
+      command: cmd,
+      aliases,
+      scope: 'personal',
+    });
+  }
+  dynamicPersonalSlashCommands = Array.from(deduped.values());
+  return dynamicPersonalSlashCommands;
+}
+
+export function clearDynamicPersonalSlashCommands(): void {
+  dynamicPersonalSlashCommands = [];
+}
+
+export function getPersonalSlashCommands(
+  extraCommands?: SlashCommandDefinition[]
+): SlashCommandDefinition[] {
+  const merged = new Map<string, SlashCommandDefinition>();
+  for (const item of PERSONAL_SLASH_COMMANDS) {
+    merged.set(item.command.toLowerCase(), item);
+  }
+  for (const item of dynamicPersonalSlashCommands) {
+    merged.set(item.command.toLowerCase(), item);
+  }
+  for (const item of extraCommands || []) {
+    const cmd = normalizeSlashCmd(item.command);
+    if (!cmd) continue;
+    merged.set(cmd, { ...item, command: cmd, scope: 'personal' });
+  }
+  return Array.from(merged.values());
+}
+
+/**
  * 完整指令集合（向下兼容）
  */
 export const BUILTIN_SLASH_COMMANDS: SlashCommandDefinition[] = [
@@ -209,10 +269,26 @@ export function isWorkSlashCommand(text: string): boolean {
 }
 
 /**
- * 检测消息是否为个人模式专属的 Slash 指令
+ * 检测消息是否为个人模式专属的 Slash 指令（支持内置指令与业务技能声明式注册指令）
  */
-export function isPersonalSlashCommand(text: string): boolean {
-  return PERSONAL_SLASH_COMMAND_REGEX.test(text || '');
+export function isPersonalSlashCommand(
+  text: string,
+  extraCommands?: SlashCommandDefinition[]
+): boolean {
+  const value = text || '';
+  if (PERSONAL_SLASH_COMMAND_REGEX.test(value)) {
+    return true;
+  }
+  const match = value.trim().match(/^[/、／]([^\s/、／]+)(?:\s+|$)/);
+  if (!match) return false;
+  const token = `/${match[1].toLowerCase()}`;
+  const allPersonal = getPersonalSlashCommands(extraCommands);
+  return allPersonal.some((cmd) => {
+    if (cmd.scope === 'personal' && cmd.command.toLowerCase() === token) {
+      return true;
+    }
+    return (cmd.aliases || []).some((a) => a.toLowerCase() === token);
+  });
 }
 
 /**
@@ -221,14 +297,18 @@ export function isPersonalSlashCommand(text: string): boolean {
  */
 export function matchSlashCommands(
   input: string,
-  mode: 'chat' | 'task' = 'task'
+  mode: 'chat' | 'task' = 'task',
+  extraPersonalCommands?: SlashCommandDefinition[]
 ): SlashCommandDefinition[] {
   const clean = input.trim().toLowerCase();
   const isAll = !clean || clean === '/' || clean === '、';
   const query = clean.startsWith('/') || clean.startsWith('、') ? clean.slice(1) : clean;
 
-  // 两个模式完全解耦：个人模式走个人专属工具链，工作模式走工作协同工具链
-  const commandSource = mode === 'chat' ? PERSONAL_SLASH_COMMANDS : WORK_SLASH_COMMANDS;
+  // 两个模式完全解耦：个人模式走个人专属工具链（含声明式技能指令），工作模式走工作协同工具链
+  const commandSource =
+    mode === 'chat'
+      ? getPersonalSlashCommands(extraPersonalCommands)
+      : WORK_SLASH_COMMANDS;
 
   return commandSource.filter((cmd) => {
     if (isAll) return true;

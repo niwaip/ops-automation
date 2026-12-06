@@ -54,6 +54,9 @@ export function resolveChatFilePreviewUrl(file: UploadedFileDescriptor | Record<
   if (typeof file.fileUrl === 'string' && (file.fileUrl.startsWith('blob:') || file.fileUrl.startsWith('data:') || file.fileUrl.startsWith('http://') || file.fileUrl.startsWith('https://'))) {
     return file.fileUrl;
   }
+  if (file.source === 'workspace' && !file.ticket) {
+    return undefined;
+  }
   if (file.fileId) {
     const base = resolveAiPath(`/chat/files/${file.fileId}`);
     if (file.ticket) {

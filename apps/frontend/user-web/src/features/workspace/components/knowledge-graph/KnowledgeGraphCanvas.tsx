@@ -38,10 +38,46 @@ export function KnowledgeGraphCanvas({
     moved: boolean;
   } | null>(null);
 
-  // Reset drag overrides & viewport when underlying graph layout resets
+  // Reset drag overrides & auto-fit viewport to center the graph inside the visible canvas
   useEffect(() => {
     setDragPositions({});
-    setTransform({ x: 0, y: 0, scale: 1 });
+    const container = containerRef.current;
+    if (!container || nodes.length === 0) {
+      setTransform({ x: 0, y: 0, scale: 1 });
+      return;
+    }
+
+    const fitToContainer = () => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of nodes) {
+        if (n.x < minX) minX = n.x;
+        if (n.x > maxX) maxX = n.x;
+        if (n.y < minY) minY = n.y;
+        if (n.y > maxY) maxY = n.y;
+      }
+
+      const graphW = Math.max(120, maxX - minX + 140);
+      const graphH = Math.max(120, maxY - minY + 110);
+      const scale = Math.min(1.05, Math.max(0.45, Math.min(rect.width / graphW, rect.height / graphH)));
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+
+      setTransform({
+        scale,
+        x: rect.width / 2 - centerX * scale,
+        y: rect.height / 2 - centerY * scale,
+      });
+    };
+
+    fitToContainer();
+    const rafId = requestAnimationFrame(fitToContainer);
+    return () => cancelAnimationFrame(rafId);
   }, [nodes, resetSignal]);
 
   const effectiveNodes = useMemo(

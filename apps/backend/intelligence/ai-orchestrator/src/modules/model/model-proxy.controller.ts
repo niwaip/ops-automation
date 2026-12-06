@@ -913,8 +913,10 @@ export class ModelProxyController {
           0
         )
       : (typeof body?.prompt === 'string' ? body.prompt.length : 0);
+    const hasLargeGenerationBudget = Number(body?.max_tokens) >= 2400;
     const isDeepContextOrMultiTurn =
       totalPromptChars > 20_000 ||
+      hasLargeGenerationBudget ||
       (Array.isArray(body?.messages) && body.messages.length >= 8);
 
     if (
@@ -946,6 +948,7 @@ export class ModelProxyController {
     if (
       this.hasMultimodalImageContent(body) ||
       body?.request_context === 'web_search_synthesis' ||
+      Number(body?.max_tokens) >= 2400 ||
       (Array.isArray(body?.tools) && body.tools.length >= LARGE_TOOL_SURFACE_THRESHOLD)
     ) {
       return 90_000;

@@ -5,6 +5,7 @@ import {
   FileTextOutlined,
   FolderOutlined,
   LinkOutlined,
+  MessageOutlined,
   ThunderboltOutlined,
   TagOutlined,
 } from '@ant-design/icons';
@@ -30,6 +31,7 @@ interface KnowledgeGraphDetailPanelProps {
   onPreviewFile: (node: WorkspaceNode) => void;
   onDownloadFile: (node: WorkspaceNode) => void;
   onRegenerateTags: (fileId: string) => void;
+  onQuoteTagFiles?: (tagLabel: string, files: KnowledgeGraphFileNode[]) => void;
 }
 
 function toWorkspaceNode(workspaceId: string, file: KnowledgeGraphFileNode): WorkspaceNode {
@@ -59,6 +61,7 @@ export function KnowledgeGraphDetailPanel({
   onPreviewFile,
   onDownloadFile,
   onRegenerateTags,
+  onQuoteTagFiles,
 }: KnowledgeGraphDetailPanelProps) {
   if (!selectedNode) return null;
 
@@ -383,11 +386,27 @@ export function KnowledgeGraphDetailPanel({
           <Text strong ellipsis style={{ fontSize: 13.5 }}>
             #{tagNode.label}
           </Text>
-          <Tag color="purple" bordered={false} style={{ margin: 0 }}>
+          <Tag color="purple" bordered={false} style={{ margin: 0, flexShrink: 0 }}>
             {connectedFiles.length} 篇
           </Tag>
         </div>
-        <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {onQuoteTagFiles && (
+            <Tooltip title={`将 #${tagNode.label} 关联的 ${connectedFiles.length} 篇文档作为引用，新建 AI 对话`}>
+              <Button
+                type="primary"
+                ghost
+                size="small"
+                icon={<MessageOutlined />}
+                disabled={connectedFiles.length === 0}
+                onClick={() => onQuoteTagFiles(tagNode.label, connectedFiles)}
+              >
+                引用
+              </Button>
+            </Tooltip>
+          )}
+          <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />
+        </div>
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>

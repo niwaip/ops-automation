@@ -23,8 +23,25 @@ export interface RecognizeParamsResponse {
   suggestions?: string[];
 }
 
+export interface DeclaredSlashCommandDTO {
+  command: string;
+  aliases?: string[];
+  title: string;
+  description: string;
+  skillId?: string;
+  badge?: string;
+  placeholderHint?: string;
+  scope?: 'work' | 'personal' | 'all';
+}
+
 export const aiApi = {
   recognizeParams: async (data: RecognizeParamsRequest): Promise<RecognizeParamsResponse> => {
     return apiClient.post<RecognizeParamsResponse>('/ai/recognize-params', data);
+  },
+  listSlashCommands: async (mode: 'chat' | 'task' = 'chat'): Promise<DeclaredSlashCommandDTO[]> => {
+    const res = await apiClient.get<{ commands?: DeclaredSlashCommandDTO[] }>(
+      `/ai/chat/slash-commands?mode=${mode}`
+    );
+    return Array.isArray(res?.commands) ? res.commands : [];
   },
 };

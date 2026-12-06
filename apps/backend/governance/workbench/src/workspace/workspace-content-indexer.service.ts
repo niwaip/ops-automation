@@ -240,6 +240,58 @@ export class WorkspaceContentIndexerService {
   }
 
   /**
+   * 判断文件是否为 PowerPoint (.pptx) 文件
+   */
+  public isPptxFile(fileName: string, mimeType?: string | null): boolean {
+    if (
+      mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    ) {
+      return true;
+    }
+    return fileName.toLowerCase().endsWith('.pptx');
+  }
+
+  /**
+   * 判断文件是否为 OpenDocument (.odt / .odp / .ods) 文件
+   */
+  public isOdfFile(fileName: string, mimeType?: string | null): boolean {
+    if (
+      mimeType &&
+      mimeType.startsWith('application/vnd.oasis.opendocument.')
+    ) {
+      return true;
+    }
+    const lower = fileName.toLowerCase();
+    return lower.endsWith('.odt') || lower.endsWith('.odp') || lower.endsWith('.ods');
+  }
+
+  private decodeXmlEntities(text: string): string {
+    return text
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  }
+
+  private extractXmlTextRuns(xml: string, paragraphDelimiter: RegExp, runRegex: RegExp): string {
+    const lines = xml
+      .split(paragraphDelimiter)
+      .map((para) => {
+        const matches = para.match(runRegex);
+        if (!matches) return '';
+        return matches
+          .map((m) => this.decodeXmlEntities(m.replace(/<[^>]+>/g, '')))
+          .join('')
+          .trim();
+      })
+      .filter((line) => line.length > 0);
+    return lines.join('\n');
+  }
+
+  /**
    * 从 Word (.docx) 文件中提取自然排版纯文本
    */
   public async extractDocxText(data: Buffer): Promise<string | null> {
@@ -341,6 +393,94 @@ export class WorkspaceContentIndexerService {
   }
 
   /**
+   * 从 PowerPoint (.pptx) 文件中提取幻灯片正文、演讲者备注与 SmartArt 文本
+   */
+  public async extractPptxText(data: Buffer): Promise<string | null> {
+    try {
+      const zip = await loadZipAsync(data);
+      const sortByNumericSuffix = (a: string, b: string) => {
+        const numA = parseInt(a.match(/(\d+)\.xml$/i)?.[1] || '0', 10);
+        const numB = parseInt(b.match(/(\d+)\.xml$/i)?.[1] || '0', 10);
+        return numA - numB;
+      };
+
+      const slideFiles = Object.keys(zip.files)
+        .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
+        .sort(sortByNumericSuffix);
+
+      const sections: string[] = [];
+
+      for (const slideName of slideFiles) {
+        const slideNum = slideName.match(/slide(\d+)\.xml/i)?.[1] || String(sections.length + 1);
+        const entry = zip.file(slideName);
+        if (!entry) continue;
+        const xml = await entry.async('text');
+        const slideText = this.extractXmlTextRuns(xml, /<\/a:p>/gi, /<a:t[^>]*>[\s\S]*?<\/a:t>/gi);
+        if (slideText) {
+          sections.push(`--- Slide ${slideNum} ---\n${slideText}`);
+        }
+      }
+
+      const notesFiles = Object.keys(zip.files)
+        .filter((name) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(name))
+        .sort(sortByNumericSuffix);
+
+      for (const notesName of notesFiles) {
+        const notesNum = notesName.match(/notesSlide(\d+)\.xml/i)?.[1] || '';
+        const entry = zip.file(notesName);
+        if (!entry) continue;
+        const xml = await entry.async('text');
+        const notesText = this.extractXmlTextRuns(xml, /<\/a:p>/gi, /<a:t[^>]*>[\s\S]*?<\/a:t>/gi);
+        // 过滤仅包含页码的空白备注
+        if (notesText && !/^\d+$/.test(notesText.trim())) {
+          sections.push(`--- Notes ${notesNum} ---\n${notesText}`);
+        }
+      }
+
+      const diagramFiles = Object.keys(zip.files)
+        .filter((name) => /^ppt\/diagrams\/data\d+\.xml$/i.test(name))
+        .sort(sortByNumericSuffix);
+
+      for (const diagramName of diagramFiles) {
+        const entry = zip.file(diagramName);
+        if (!entry) continue;
+        const xml = await entry.async('text');
+        const diagramText = this.extractXmlTextRuns(xml, /<\/a:p>/gi, /<a:t[^>]*>[\s\S]*?<\/a:t>/gi);
+        if (diagramText) {
+          sections.push(diagramText);
+        }
+      }
+
+      return sections.length > 0 ? sections.join('\n\n') : null;
+    } catch (err: any) {
+      this.logger.warn(`Failed to extract pptx text: ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * 从 OpenDocument (.odt / .odp / .ods) 文件中提取纯文本
+   */
+  public async extractOdfText(data: Buffer): Promise<string | null> {
+    try {
+      const zip = await loadZipAsync(data);
+      const contentXml = zip.file('content.xml');
+      if (!contentXml) return null;
+      const xml = await contentXml.async('text');
+      const lines = xml
+        .split(/<\/text:(?:p|h)>/gi)
+        .map((block: string) =>
+          this.decodeXmlEntities(block.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+        )
+        .filter((line: string) => line.length > 0);
+      return lines.length > 0 ? lines.join('\n') : null;
+    } catch (err: any) {
+      this.logger.warn(`Failed to extract odf text: ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
    * 从文件 Buffer 中提取纯文本
    */
   public async extractText(
@@ -359,6 +499,14 @@ export class WorkspaceContentIndexerService {
 
       if (this.isXlsxFile(fileName, mimeType)) {
         return await this.extractXlsxText(data);
+      }
+
+      if (this.isPptxFile(fileName, mimeType)) {
+        return await this.extractPptxText(data);
+      }
+
+      if (this.isOdfFile(fileName, mimeType)) {
+        return await this.extractOdfText(data);
       }
 
       if (this.isPdfFile(fileName, mimeType)) {
@@ -606,7 +754,9 @@ export class WorkspaceContentIndexerService {
     if (
       this.isPdfFile(fileName, mimeType) ||
       this.isDocxFile(fileName, mimeType) ||
-      this.isXlsxFile(fileName, mimeType)
+      this.isXlsxFile(fileName, mimeType) ||
+      this.isPptxFile(fileName, mimeType) ||
+      this.isOdfFile(fileName, mimeType)
     ) {
       if (!allowSyncBinaryExtract) {
         this.scheduleBackgroundExtraction(storagePath, fileName, mimeType);

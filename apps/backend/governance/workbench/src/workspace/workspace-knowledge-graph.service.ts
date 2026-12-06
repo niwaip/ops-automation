@@ -22,6 +22,7 @@ export interface KnowledgeGraphFileNode {
   folderPath: string;
   fileSize: string;
   mimeType: string | null;
+  storagePath?: string | null;
   updatedAt: string;
   summary: string | null;
   tags: string[];
@@ -50,6 +51,7 @@ export interface KnowledgeGraphFolderNode {
 
 export interface WorkspaceKnowledgeGraphResponse {
   workspaceId: string;
+  workspaceType?: 'personal' | 'department' | 'company' | 'process';
   rootFolderId: string | null;
   files: KnowledgeGraphFileNode[];
   folders: KnowledgeGraphFolderNode[];
@@ -98,7 +100,7 @@ export class WorkspaceKnowledgeGraphService {
     _departmentId?: string,
     options: KnowledgeGraphQueryOptions = {}
   ): Promise<WorkspaceKnowledgeGraphResponse> {
-    await this.assertReadAccess(workspaceId, userId, userRoles);
+    const workspace = await this.assertReadAccess(workspaceId, userId, userRoles);
 
     const maxFiles = Math.min(
       Math.max(1, options.maxFiles || DEFAULT_MAX_FILES),
@@ -205,6 +207,7 @@ export class WorkspaceKnowledgeGraphService {
           folderPath: buildFolderPath(file.parentId || null),
           fileSize: String(file.fileSize ?? 0),
           mimeType: file.mimeType || null,
+          storagePath: file.storagePath || null,
           updatedAt: new Date(file.updatedAt).toISOString(),
           summary: typeof digest?.summary === 'string' ? digest.summary : null,
           tags: mergedTags,
@@ -273,6 +276,7 @@ export class WorkspaceKnowledgeGraphService {
 
     return {
       workspaceId,
+      workspaceType: workspace.type as WorkspaceKnowledgeGraphResponse['workspaceType'],
       rootFolderId,
       files: enrichedFiles,
       folders,

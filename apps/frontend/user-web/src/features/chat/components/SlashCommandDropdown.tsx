@@ -28,6 +28,7 @@ interface SlashCommandDropdownProps {
   searchQuery: string;
   selectedIndex: number;
   chatMode?: 'chat' | 'task';
+  extraPersonalCommands?: SlashCommandDefinition[];
   onHoverIndex: (index: number) => void;
   onSelect: (command: SlashCommandDefinition) => void;
   onClose: () => void;
@@ -98,14 +99,15 @@ export function SlashCommandDropdown({
   searchQuery,
   selectedIndex,
   chatMode = 'task',
+  extraPersonalCommands,
   onHoverIndex,
   onSelect,
   onClose: _onClose,
   onFilteredCommandsChange,
 }: SlashCommandDropdownProps) {
   const filteredCommands = useMemo(() => {
-    return matchSlashCommands(searchQuery, chatMode);
-  }, [searchQuery, chatMode]);
+    return matchSlashCommands(searchQuery, chatMode, extraPersonalCommands);
+  }, [searchQuery, chatMode, extraPersonalCommands]);
 
   useEffect(() => {
     onFilteredCommandsChange?.(filteredCommands);
@@ -178,6 +180,11 @@ export function SlashCommandDropdown({
                     <div className={styles['slash-item-desc']}>
                       {isDisabled ? item.disabledReason : item.description}
                     </div>
+                    {!isDisabled && item.placeholderHint && (
+                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                        示例: {item.placeholderHint}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

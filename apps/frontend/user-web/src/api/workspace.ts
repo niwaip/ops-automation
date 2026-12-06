@@ -308,6 +308,7 @@ export interface KnowledgeGraphFileNode {
   folderPath: string;
   fileSize: string;
   mimeType: string | null;
+  storagePath?: string | null;
   updatedAt: string;
   summary: string | null;
   tags: string[];
@@ -336,6 +337,7 @@ export interface KnowledgeGraphEdge {
 
 export interface WorkspaceKnowledgeGraphResponse {
   workspaceId: string;
+  workspaceType?: WorkspaceSummary['type'];
   rootFolderId: string | null;
   files: KnowledgeGraphFileNode[];
   folders?: KnowledgeGraphFolderNode[];

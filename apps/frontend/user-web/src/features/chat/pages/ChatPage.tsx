@@ -84,6 +84,7 @@ export function ChatPage({ embedded = false }: ChatPageProps) {
   const prefetchedDraftMessage = useChatStore((state) => state.draftMessage);
   const prefetchedChatMode = useChatStore((state) => state.chatMode);
   const prefetchedDraftExecutionId = useChatStore((state) => state.draftExecutionId);
+  const prefetchedDraftFiles = useChatStore((state) => state.draftFiles);
   const prefetchedAutoSend = useChatStore((state) => state.autoSend);
   const clearDraftContext = useChatStore((state) => state.clearDraftContext);
   const setCurrentSession = useChatStore((state) => state.setCurrentSession);
@@ -425,6 +426,15 @@ export function ChatPage({ embedded = false }: ChatPageProps) {
     prefetchedDraftExecutionId,
     prefetchedDraftMessage,
   ]);
+
+  useEffect(() => {
+    if (prefetchedDraftFiles.length === 0) {
+      return;
+    }
+    setDraft(prefetchedDraftMessage || '');
+    setChatMode(prefetchedChatMode);
+    setPendingExecutionId(null);
+  }, [prefetchedChatMode, prefetchedDraftFiles, prefetchedDraftMessage]);
 
   useEffect(() => {
     if (!selectedSessionId || !selectedSessionHistoryQuery.data || isStreaming) {

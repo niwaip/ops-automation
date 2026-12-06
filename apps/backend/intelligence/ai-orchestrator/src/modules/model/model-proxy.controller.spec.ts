@@ -462,7 +462,7 @@ describe('ModelProxyController', () => {
       const originalEnv = process.env.SANDBOX_MODEL_ATTEMPT_TIMEOUT_MS;
       try {
         delete process.env.SANDBOX_MODEL_ATTEMPT_TIMEOUT_MS;
-        expect(controller.resolveAttemptTimeoutMs({ tools: [{}, {}, {}] })).toBe(30_000);
+        expect(controller.resolveAttemptTimeoutMs({ tools: [{}, {}, {}] })).toBe(20_000);
         expect(controller.resolveAttemptTimeoutMs({ tools: Array.from({ length: 8 }, () => ({})) })).toBe(90_000);
         expect(controller.resolveStreamIdleTimeoutMs({ tools: [{}, {}, {}] })).toBe(30_000);
         expect(controller.resolveStreamIdleTimeoutMs({ tools: Array.from({ length: 8 }, () => ({})) })).toBe(90_000);
@@ -480,6 +480,20 @@ describe('ModelProxyController', () => {
             stream_visibility: 'internal',
           })
         ).toBe(15_000);
+        expect(
+          controller.resolveAttemptTimeoutMs({
+            thinking: false,
+            stream_visibility: 'internal',
+            max_tokens: 4096,
+          })
+        ).toBe(90_000);
+        expect(
+          controller.resolveStreamIdleTimeoutMs({
+            thinking: false,
+            stream_visibility: 'internal',
+            max_tokens: 4096,
+          })
+        ).toBe(90_000);
 
         const multimodalBody = {
           messages: [

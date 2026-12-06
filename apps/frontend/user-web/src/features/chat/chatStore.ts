@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ChatSession } from '@ops/user-core';
+import type { ChatSession, UploadedFileDescriptor } from '@ops/user-core';
 import { createChatSessionId } from './lib/session';
 
 export type ChatMode = 'chat' | 'task';
@@ -42,6 +42,7 @@ export interface ChatStoreState {
   fontSize: ChatFontSize;
   draftMessage: string;
   draftExecutionId: string | null;
+  draftFiles: UploadedFileDescriptor[];
   taskContext: ChatTaskContext | null;
   autoSend?: boolean;
   createSession: () => ChatSession;
@@ -62,6 +63,12 @@ export interface ChatStoreState {
     context: ChatTaskContext,
     defaultDraft?: string
   ) => void;
+  openWithReferences: (options: {
+    files: UploadedFileDescriptor[];
+    draftMessage?: string;
+    mode?: ChatMode;
+  }) => void;
+  clearDraftFiles: () => void;
   clearDraftContext: () => void;
 }
 
@@ -107,6 +114,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   fontSize: initialFontSize,
   draftMessage: '',
   draftExecutionId: null,
+  draftFiles: [],
   taskContext: null,
   autoSend: false,
   createSession: () => {
@@ -174,11 +182,27 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       chatMode: 'task',
       draftMessage: defaultDraft,
       draftExecutionId: null,
+      draftFiles: [],
       taskContext,
       autoSend: false,
       currentSession: nextSession,
     });
   },
+  openWithReferences: ({ files, draftMessage = '', mode }) => {
+    const nextSession = get().createSession();
+    const chatMode = mode || get().chatMode;
+    set({
+      isOpen: true,
+      chatMode,
+      draftMessage,
+      draftExecutionId: null,
+      draftFiles: files,
+      taskContext: null,
+      autoSend: false,
+      currentSession: nextSession,
+    });
+  },
+  clearDraftFiles: () => set({ draftFiles: [] }),
   clearDraftContext: () =>
     set({
       draftMessage: '',
