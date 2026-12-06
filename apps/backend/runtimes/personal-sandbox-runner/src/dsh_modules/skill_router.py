@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
+from .analysis_request_text import attachment_header_filenames, user_instruction
 from .skills import get_available_skills, read_skill
 
 
@@ -40,6 +41,8 @@ class SkillRoutingResult:
     has_unloaded_sections: bool = False
     admission: Dict[str, Any] = field(default_factory=dict)
     source_formats: List[str] = field(default_factory=list)
+    slash_command: Optional[str] = None
+    slash_command_meta: Dict[str, Any] = field(default_factory=dict)
 
 
 from .intent_lexicon import (
@@ -409,14 +412,17 @@ PRONOUN_PREFIX_PATTERN = re.compile(
 
 def resolve_contextual_query(q: str, history: Optional[List[Dict[str, Any]]]) -> str:
     """Resolves pronouns or incomplete queries using LLM Judge instead of brittle keyword regexes."""
-    if not history or not q:
+    if not q:
         return q
+    request = user_instruction(q)
+    if not history:
+        return request
     try:
         from .contextual_query_judge import ContextualQueryJudge
-        return ContextualQueryJudge.resolve_query(q, history)
+        return ContextualQueryJudge.resolve_query(request, history)
     except Exception as e:
         logger.warning("ContextualQueryJudge failed: %s, fallback to identity", e)
-        return q
+        return request
 
 
 def extract_query_features(text: str) -> List[str]:
@@ -476,6 +482,7 @@ class SemanticSkillMatcher:
                 'desc_features': set(desc_features),
                 'neg_features': set(neg_features),
                 'deliverables': s.get('deliverables') or [],
+                'input_formats': s.get('input_formats') or [],
                 'mode': s.get('mode'),
                 'requires_execution': s.get('requires_execution', False),
                 'meta': s
@@ -572,7 +579,16 @@ class SemanticSkillMatcher:
                 or data.get("mode") == "deck"
             )
             if is_doc_skill:
-                extra_cues = [".xlsx", ".xls", "表格", "工作表", "工作簿", "附件", "明细"] if (s_id == "xlsx" or ".xlsx" in (data.get("deliverables") or [])) else []
+                input_cues = []
+                for fmt in (data.get("input_formats") or []):
+                    fmt_low = str(fmt).strip().lower()
+                    if fmt_low:
+                        input_cues.extend([fmt_low, fmt_low.lstrip(".")])
+                extra_cues = (
+                    [".xlsx", ".xls", "表格", "工作表", "工作簿", "附件", "明细"]
+                    if (s_id == "xlsx" or ".xlsx" in (data.get("deliverables") or []))
+                    else []
+                ) + input_cues
                 all_cues = data['triggers'] + data['aliases'] + [s_id] + extra_cues
                 has_doc_cue = (
                     any(c in lower_q for c in all_cues)
@@ -709,12 +725,15 @@ class SkillRouter:
                     result.default_rounds = skill_rounds
                 elif result.is_inspect_intent:
                     result.deliverables = []
-                    result.requires_execution = False
-                    result.default_rounds = min(skill_rounds, 3) if skill_rounds > 0 else 2
+                    result.requires_execution = bool(
+                        s.get('inspect_requires_execution', False)
+                        or (skill_req_exec and str(s.get('execution_mode') or '').lower() == 'tool_workflow')
+                    )
+                    result.default_rounds = skill_rounds if (result.requires_execution and skill_rounds > 0) else (min(skill_rounds, 3) if skill_rounds > 0 else 2)
                 else:
                     result.deliverables = []
-                    result.requires_execution = False
-                    result.default_rounds = min(skill_rounds, 3) if skill_rounds > 0 else 3
+                    result.requires_execution = skill_req_exec
+                    result.default_rounds = skill_rounds if (skill_req_exec and skill_rounds > 0) else (min(skill_rounds, 3) if skill_rounds > 0 else 3)
                 break
 
         reasons_info = f" (亲和度得分: {result.affinity_score:.1f})" if result.affinity_score > 0 else ""
@@ -724,16 +743,89 @@ class SkillRouter:
             result.has_unloaded_sections = "【可用未展开章节" in result.skill_context
 
     @classmethod
+    def _try_explicit_skill_fast_path(
+        cls,
+        lower_query: str,
+        effective_query: str,
+        available_skills: Optional[List[Dict[str, Any]]],
+        load_skill_context: bool,
+        attached_files: Optional[List[str]] = None,
+    ) -> Optional[SkillRoutingResult]:
+        """Fast-Path Router (< 1ms): Resolves explicit skill mentions without LLM intent overhead."""
+        all_skills = available_skills or get_available_skills()
+        if not all_skills:
+            return None
+
+        ordered_skills = sorted(all_skills, key=lambda s: len(str(s.get("id") or "")), reverse=True)
+        matched_skill: Optional[Dict[str, Any]] = None
+        for s in ordered_skills:
+            sid = str(s.get("id") or "").strip().lower()
+            if not sid:
+                continue
+            if is_term_negated(lower_query, sid):
+                continue
+            has_compound_id = ("-" in sid or "_" in sid) and len(sid) >= 4
+            explicit_verb_hit = bool(
+                re.search(
+                    rf'(?:用|使用|调用|走|通过|按照|按|基于|using|use|via|with)\s*{re.escape(sid)}(?![a-z0-9_-])',
+                    lower_query,
+                )
+            )
+            compound_id_hit = has_compound_id and bool(
+                re.search(rf'(?<![a-z0-9_-]){re.escape(sid)}(?![a-z0-9_-])', lower_query)
+            )
+            if explicit_verb_hit or compound_id_hit:
+                matched_skill = s
+                break
+
+        if not matched_skill:
+            return None
+
+        result = SkillRoutingResult()
+        result.skill_id = matched_skill["id"]
+        _, target_formats, target_files = extract_source_and_target_artifacts(
+            effective_query, attached_files or []
+        )
+        has_gen_verb = any(
+            k in lower_query
+            for k in ("生成", "导出", "制作", "创建", "保存为", "输出为", "另存为", "写入", "export", "generate", "create")
+        )
+        if target_formats or target_files or has_gen_verb:
+            result.is_generate_intent = True
+            result.is_inspect_intent = False
+        else:
+            result.is_inspect_intent = True
+            result.is_generate_intent = False
+        result.matched_reasons = [f"fast_path:explicit_skill({matched_skill['id']})"]
+        cls._bind_skill_metadata(
+            result=result,
+            effective_query=effective_query,
+            lower_query=lower_query,
+            available_skills=all_skills,
+            target_formats=target_formats,
+            target_files=target_files,
+            load_skill_context=load_skill_context,
+        )
+        return result
+
+    @classmethod
     def _try_fast_path(
         cls,
         lower_query: str,
         effective_query: str,
         available_skills: Optional[List[Dict[str, Any]]],
-        load_skill_context: bool
+        load_skill_context: bool,
+        attached_files: Optional[List[str]] = None,
     ) -> Optional[SkillRoutingResult]:
-        """Fast-Path Router (< 1ms): Instantly resolves explicit slash commands without latency."""
+        """Fast-Path Router (< 1ms): Instantly resolves explicit slash commands or explicit skill mentions without latency."""
         if not lower_query.startswith(("/", "／")):
-            return None
+            return cls._try_explicit_skill_fast_path(
+                lower_query=lower_query,
+                effective_query=effective_query,
+                available_skills=available_skills,
+                load_skill_context=load_skill_context,
+                attached_files=attached_files,
+            )
 
         parts = lower_query.lstrip("/／").split()
         if not parts:
@@ -742,12 +834,24 @@ class SkillRouter:
         result = SkillRoutingResult()
 
         all_skills = available_skills or get_available_skills()
-        # 1. 优先通过已加载技能的 id 与 aliases 动态查找
-        for s in all_skills:
-            s_aliases = [a.lower() for a in s.get("aliases", [])]
-            if s.get("id", "").lower() == cmd or cmd in s_aliases:
-                result.skill_id = s["id"]
-                break
+
+        # 0. 声明式 Slash 指令注册表优先解析（支持业务技能声明的主命令与别名，零行业硬编码）
+        from .skill_slash_registry import resolve_slash_command
+        declared_match = resolve_slash_command(lower_query, available_skills=all_skills)
+        if declared_match:
+            result.skill_id = declared_match["skill_id"]
+            result.slash_command = declared_match["command"]
+            result.slash_command_meta = dict(declared_match)
+            if declared_match.get("deliverables"):
+                result.deliverables = list(declared_match["deliverables"])
+
+        # 1. 兜底通过已加载技能的 id 与 aliases 动态查找
+        if not result.skill_id:
+            for s in all_skills:
+                s_aliases = [a.lower() for a in s.get("aliases", [])]
+                if s.get("id", "").lower() == cmd or cmd in s_aliases:
+                    result.skill_id = s["id"]
+                    break
 
         # 2. 兜底查通用别名映射（向后兼容）
         if not result.skill_id and cmd in SLASH_ALIASES:
@@ -759,17 +863,30 @@ class SkillRouter:
             return result
 
         if result.skill_id:
-            if cmd in GENERATIVE_SLASH_COMMANDS:
-                result.is_generate_intent = True
-            if cmd in ["research", "last30days"]:
-                result.is_search_intent = True
-                result.is_research_intent = True
+            if declared_match:
+                intent_kind = (declared_match.get("intent") or "").lower()
+                if declared_match.get("generative") is True:
+                    result.is_generate_intent = True
+                elif intent_kind in ("inspect", "ingest", "meta", "analyze"):
+                    result.is_inspect_intent = True
+                    result.is_generate_intent = False
+                elif cmd in GENERATIVE_SLASH_COMMANDS:
+                    result.is_generate_intent = True
+                if intent_kind == "research":
+                    result.is_search_intent = True
+                    result.is_research_intent = True
+            else:
+                if cmd in GENERATIVE_SLASH_COMMANDS:
+                    result.is_generate_intent = True
+                if cmd in ["research", "last30days"]:
+                    result.is_search_intent = True
+                    result.is_research_intent = True
             result.matched_reasons = [f"fast_path:slash_command(/{cmd})"]
             cls._bind_skill_metadata(
                 result=result,
                 effective_query=effective_query,
                 lower_query=lower_query,
-                available_skills=available_skills,
+                available_skills=all_skills,
                 target_formats=[],
                 target_files=[],
                 load_skill_context=load_skill_context
@@ -792,22 +909,13 @@ class SkillRouter:
         Determines skill and intent for a given prompt via dual-track routing:
         Fast-Path (< 1ms) -> Intent Judge (Ambiguity) -> Semantic Affinity Heuristics.
         """
-        effective_query = prompt
         # 提取上传附件或有效附件信息，用于指代消歧与多模态文件亲和度解析
         attached_files: List[str] = list(dict.fromkeys(f.strip() for f in (files or []) if isinstance(f, str) and f.strip()))
-        att_match = re.search(r'【(?:当前轮次用户上传附件|当前会话有效附件清单)】:\s*([^（\n]+)', prompt)
-        if att_match:
-            raw_files = att_match.group(1).split(",")
-            for rf in raw_files:
-                clean_f = rf.strip()
-                if clean_f and "." in clean_f:
-                    if clean_f not in attached_files:
-                        attached_files.append(clean_f)
+        for clean_f in attachment_header_filenames(prompt):
+            if clean_f not in attached_files:
+                attached_files.append(clean_f)
 
-        if "用户指令：" in prompt:
-            effective_query = prompt.split("用户指令：")[-1].strip()
-        elif "用户指令:" in prompt:
-            effective_query = prompt.split("用户指令:")[-1].strip()
+        effective_query = user_instruction(prompt)
 
         lower_query = effective_query.lower().strip()
 
@@ -817,7 +925,8 @@ class SkillRouter:
                 lower_query=lower_query,
                 effective_query=effective_query,
                 available_skills=available_skills,
-                load_skill_context=load_skill_context
+                load_skill_context=load_skill_context,
+                attached_files=attached_files,
             )
             if fast_res is not None:
                 return fast_res

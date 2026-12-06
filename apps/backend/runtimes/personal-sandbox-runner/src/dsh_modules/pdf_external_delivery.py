@@ -74,9 +74,12 @@ def _stage_and_check(target, root, skill_dir, prompt, deadline, staged_input=Non
 
 def enforce_external_pdf_delivery(loop_result, workspace, skill_dir, start, prompt,
                                   deadline=None, session_files=None, *,
-                                  is_inspect_intent=False, is_generate_intent=False):
+                                  is_inspect_intent=False, is_generate_intent=False,
+                                  output_mode=None, expected_deliverables=None):
     """Return whether this boundary took ownership of final delivery."""
     if is_inspect_intent and not is_generate_intent:
+        return False
+    if output_mode == 'conversation' and not is_generate_intent and not expected_deliverables:
         return False
     from .pdf_preview_tool import (managed_pdf_export, register_pdf_render,
         record_pdf_failure, review_current_pdf_pages, pdf_delivery_result)

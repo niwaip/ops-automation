@@ -12,6 +12,7 @@ from .tool_result import ToolResult, TextToolOutput
 from .comparison_evidence import validate_execution_output
 from .action_protocol import has_explicit_reminder_intent, has_explicit_reminder_time
 from .analysis_semantics import analysis_domain_scope
+from .skill_tool_policy import validate_skill_tool_call
 
 def normalize_tool_name(raw_name: Any) -> str:
     """Normalizes a tool name by stripping namespace prefixes (e.g. functions.x, default_api:x) and lowercasing."""
@@ -65,6 +66,30 @@ def format_client_safe_tool_preview(canonical_name: str, params: Dict[str, Any],
     return preview_fn(raw_str, max_chars=max_chars)
 
 
+def _append_blocked_tool_result(
+    result: ToolResult,
+    *,
+    canonical_name: str,
+    raw_name: str,
+    tool_call_id: str,
+    params: Dict[str, Any],
+    status: str,
+    telemetry: TelemetryStats,
+    execution_evidence: Optional[List[ToolResult]],
+    messages: List[Dict[str, Any]],
+) -> None:
+    telemetry.record_tool_call(tool_name=canonical_name, params=params, status=status)
+    if execution_evidence is not None:
+        execution_evidence.append(result)
+        telemetry.record_execution_result(result)
+    messages.append({
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "name": raw_name,
+        "content": result.to_json(),
+    })
+
+
 def dispatch_tool_calls(
     structured_calls: List[Dict[str, Any]],
     round_idx: int,
@@ -79,6 +104,7 @@ def dispatch_tool_calls(
     last_user_prompt: Optional[str] = None,
     execution_evidence: Optional[List[ToolResult]] = None,
     allowed_tool_names: Optional[List[str]] = None,
+    active_skill_policy: Optional[Dict[str, Any]] = None,
     execute_fn=None, error_fn=None, preview_fn=None
 ) -> bool:
     """
@@ -128,12 +154,11 @@ def dispatch_tool_calls(
         if allowed_canonical is not None and canonical_name not in allowed_canonical:
             rejected = ToolResult.error("tool_not_available",
                 f"本轮未提供工具 {t_name}。请选择已提供的工具：{', '.join(allowed_tool_names or [])}。")
-            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked")
-            if execution_evidence is not None:
-                execution_evidence.append(rejected)
-                telemetry.record_execution_result(rejected)
-            messages.append({"role": "tool", "tool_call_id": t_id,
-                             "name": t_name, "content": rejected.to_json()})
+            _append_blocked_tool_result(
+                rejected, canonical_name=canonical_name, raw_name=t_name, tool_call_id=t_id,
+                params=t_params, status="blocked", telemetry=telemetry,
+                execution_evidence=execution_evidence, messages=messages,
+            )
             continue
 
         if args_invalid_reason is not None:
@@ -141,16 +166,20 @@ def dispatch_tool_calls(
                 "invalid_arguments",
                 f"工具 {canonical_name} 调用参数无效（{args_invalid_reason}）。请传入合法的 JSON 对象参数后重试。"
             )
-            telemetry.record_tool_call(tool_name=canonical_name, params={}, status="error")
-            if execution_evidence is not None:
-                execution_evidence.append(rejected)
-                telemetry.record_execution_result(rejected)
-            messages.append({
-                "role": "tool",
-                "tool_call_id": t_id,
-                "name": t_name,
-                "content": rejected.to_json()
-            })
+            _append_blocked_tool_result(
+                rejected, canonical_name=canonical_name, raw_name=t_name, tool_call_id=t_id,
+                params={}, status="error", telemetry=telemetry,
+                execution_evidence=execution_evidence, messages=messages,
+            )
+            continue
+
+        policy_violation = validate_skill_tool_call(canonical_name, t_params, active_skill_policy)
+        if policy_violation is not None:
+            _append_blocked_tool_result(
+                policy_violation, canonical_name=canonical_name, raw_name=t_name, tool_call_id=t_id,
+                params=t_params, status="blocked", telemetry=telemetry,
+                execution_evidence=execution_evidence, messages=messages,
+            )
             continue
 
         clean_param = format_client_safe_tool_preview(canonical_name, t_params, preview_fn, policy.param_preview_chars)
@@ -221,12 +250,18 @@ def dispatch_tool_calls(
                 })
                 continue
 
+        from .pdf_vision_crop import build_vision_cache_key, get_vision_view_cache
+
+        view_cache_key = build_vision_cache_key(canonical_name, t_params)
+        vision_cache = get_vision_view_cache() if view_cache_key is not None else None
+        cached_vision_text = vision_cache.get(view_cache_key) if (vision_cache and view_cache_key is not None) else None
+
         call_sig = f"{canonical_name}:{json.dumps(t_params, sort_keys=True, ensure_ascii=False, default=str)}"
         err_call_sig = f"err:{call_sig}"
         is_idempotent_read = canonical_name in (
             "read_skill", "read_workspace_file", "weather",
             "web_search", "fetch_page", "scan_knowledge", "read_file", "inspect_spreadsheet_structure",
-            "aggregate_spreadsheet"
+            "aggregate_spreadsheet", "pdf_zone_extract"
         )
         success_count = executed_calls_history.count(call_sig)
         error_count = executed_calls_history.count(err_call_sig)
@@ -236,7 +271,33 @@ def dispatch_tool_calls(
             else ((success_count + error_count) >= 2)
         )
         status = "blocked"
-        if should_intercept:
+        if cached_vision_text is not None:
+            print(f"♻️ [Harness Vision Cache] 工具 [{canonical_name}] 命中物理视图缓存，跳过重复识别", flush=True)
+            cache_msg = (
+                "【物理视图缓存命中：该文件此页/区域已完成视觉提取，以下为已提取内容，请勿重复重扫。"
+                "如需读取局部单元格明细，请传入 crop_box=[x0,y0,x1,y1] 局部放大裁剪，或调用已激活技能的 extract/query 命令。】\n"
+                + cached_vision_text
+            )
+            tool_res = TextToolOutput(
+                cache_msg,
+                ToolResult.success(
+                    data=cache_msg,
+                    text=cache_msg,
+                    provenance={"tool": canonical_name, "cached": True, "round": round_idx, "tool_call_id": t_id},
+                ),
+            )
+            status = "cached"
+            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
+        elif view_cache_key is not None and vision_cache is not None and vision_cache.failure_count(view_cache_key) >= 2:
+            print(f"⚠️ [Harness Loop Intercept] 工具 [{canonical_name}] 同一物理视图连续失败多次，主动阻断", flush=True)
+            err_msg = f"【系统提示】检测到该文件同一页/区域的视觉识别已连续失败多次，已阻断重复重试。请检查原件清晰度或切换局部裁剪区域。"
+            tool_res = TextToolOutput(
+                err_msg,
+                ToolResult.error("vision_retry_exhausted", err_msg, provenance={"tool": canonical_name, "round": round_idx}),
+            )
+            status = "loop_intercepted"
+            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
+        elif should_intercept:
             print(f"⚠️ [Harness Loop Intercept] 工具 [{canonical_name}] 已重复调用，主动阻断死循环", flush=True)
             tool_res = f"【系统提示】检测到该工具 ({canonical_name}) 已调用过且参数完全一致。结果已在上方历史中，请立即停止重复调用，直接根据现有信息继续执行或给出最终回答。"
             status = "loop_intercepted"
@@ -254,9 +315,17 @@ def dispatch_tool_calls(
                 tool_res = validate_execution_output(last_user_prompt, tool_res)
                 status = "error" if error_fn(tool_res) else "success"
                 executed_calls_history.append(call_sig if status == "success" else err_call_sig)
+                if view_cache_key is not None and vision_cache is not None:
+                    if status == "success":
+                        rendered_view = tool_res.render_text() if isinstance(tool_res, ToolResult) else str(tool_res)
+                        vision_cache.put_success(view_cache_key, rendered_view)
+                    else:
+                        vision_cache.record_failure(view_cache_key)
                 telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
             except Exception as error:
                 executed_calls_history.append(err_call_sig)
+                if view_cache_key is not None and vision_cache is not None:
+                    vision_cache.record_failure(view_cache_key)
                 telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="error")
                 telemetry.record_execution_result(ToolResult.error(
                     'tool_exception', str(error)[:4000],

@@ -18,7 +18,9 @@ class RuntimePolicy:
     max_single_history_chars: int = 4000
     max_attachment_chars: int = 24000
     max_skill_chars: int = 12000
-    max_tool_result_chars: int = 10000
+    max_tool_result_chars: int = 24000
+    max_active_loop_chars: int = 80000
+    compact_tool_min_chars: int = 6000
     param_preview_chars: int = 80
     recent_history_save_count: int = 20
     single_request_timeout: int = 180
@@ -49,7 +51,9 @@ class RuntimePolicy:
             max_single_history_chars=int(os.getenv("DSH_MAX_SINGLE_HISTORY_CHARS", "4000")),
             max_attachment_chars=int(os.getenv("DSH_MAX_ATTACHMENT_CHARS", "24000")),
             max_skill_chars=int(os.getenv("DSH_MAX_SKILL_CHARS", "12000")),
-            max_tool_result_chars=int(os.getenv("DSH_MAX_TOOL_RESULT_CHARS", "10000")),
+            max_tool_result_chars=int(os.getenv("DSH_MAX_TOOL_RESULT_CHARS", "24000")),
+            max_active_loop_chars=int(os.getenv("DSH_MAX_ACTIVE_LOOP_CHARS", "80000")),
+            compact_tool_min_chars=int(os.getenv("DSH_COMPACT_TOOL_MIN_CHARS", "6000")),
             param_preview_chars=int(os.getenv("DSH_PARAM_PREVIEW_CHARS", "80")),
             recent_history_save_count=int(os.getenv("DSH_RECENT_HISTORY_SAVE_COUNT", "20")),
             single_request_timeout=single_to,

@@ -3,6 +3,7 @@
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional
 
 IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
 VISUAL_REQUEST = re.compile(
@@ -96,7 +97,7 @@ def filter_reading_tools(tools, prompt, skill_res, search_intent, files=None, pr
     denied = set()
     is_visual_allowed = visual_reading_allowed(prompt, names, profiles)
     if not is_visual_allowed:
-        denied.add('vision_inspect')
+        denied.update({'vision_inspect', 'pdf_zone_extract'})
     is_research = bool(getattr(skill_res, 'is_research_intent', False))
     if (names or getattr(skill_res, 'source_formats', [])) and not search_intent and not is_research:
         denied.update({'web_search', 'fetch_page'})
@@ -177,9 +178,19 @@ def is_attachment_view_complete(fname, extracted, clipped, profiles=None):
     return True
 
 
-def reading_guidance(prompt, files, profiles, complete_files=None):
+def reading_guidance(prompt, files, profiles, complete_files=None, *, pdf_vision_policy: str = "", cli_script: str = ""):
     if not files or not any(Path(f).suffix.lower() == '.pdf' for f in files):
         return ''
+    if str(pdf_vision_policy or '').strip().lower() == 'sliced_only':
+        cli_hint = (
+            f"python3 {cli_script} --workspace /workspace triage \"/workspace/<文件名>.pdf\""
+            if cli_script
+            else "已激活技能自带的 CLI 脚本（triage / extract / query）"
+        )
+        return (
+            f"\n【附件读取方式】当前已激活高密报表技能 (pdf_vision_policy=sliced_only)，禁止对整页 PDF 直接调用 vision_inspect。"
+            f"请第一步直接通过 bash 执行 `{cli_hint}` 完成分诊，再按 next_action 执行 query 或 extract 靶向子格提取。"
+        )
     if visual_reading_allowed(prompt, files, profiles):
         return ('\n【附件读取方式】已按图片/扫描内容或用户明确要求开放视觉读取。'
                 '有文字层的部分仍优先使用 read_file；优先复核读取状态标注的未读取页，视觉每批最多4页。')
@@ -196,3 +207,48 @@ def reading_guidance(prompt, files, profiles, complete_files=None):
     return ('\n【附件读取方式】当前以原生文本阅读，未默认开放视觉工具。'
             '请用 read_file 的 start_line/end_line 分段补读全文；文本截断不代表需要视觉识别。'
             '归纳前检查章节覆盖范围，未读部分应如实说明。')
+
+
+_VISUAL_PDF_EVIDENCE_TOOLS = {"vision_inspect", "pdf_zone_extract", "bash"}
+
+
+def unread_visual_pdf_files(
+    files: Optional[list],
+    profiles: Optional[list],
+    execution_evidence: Optional[list],
+) -> list[str]:
+    """Returns attached PDF file names requiring visual/CLI inspection that have no execution evidence yet."""
+    if execution_evidence:
+        for ev in execution_evidence:
+            err_code = getattr(ev, "error_code", None)
+            if err_code == "attachment_unreadable":
+                return []
+            tool = ((getattr(ev, "provenance", None) or {}).get("tool") or "").lower()
+            if getattr(ev, "is_success", False) and tool in _VISUAL_PDF_EVIDENCE_TOOLS:
+                return []
+
+    profile_by_name = {}
+    for prof in (profiles or []):
+        if not isinstance(prof, dict):
+            continue
+        pname = prof.get("file_name") or prof.get("file") or prof.get("name") or prof.get("path")
+        if pname:
+            profile_by_name[Path(str(pname)).name] = prof
+
+    candidates = list(files or [])
+    if not candidates and profile_by_name:
+        candidates = list(profile_by_name.keys())
+
+    unread: list[str] = []
+    for fname in candidates:
+        base = Path(str(fname)).name
+        if Path(base).suffix.lower() != ".pdf":
+            continue
+        prof = profile_by_name.get(base)
+        if not prof:
+            continue
+        if prof.get("text_complete"):
+            continue
+        if prof.get("vision_required") or prof.get("unread_pages") or prof.get("visual_pages"):
+            unread.append(base)
+    return unread

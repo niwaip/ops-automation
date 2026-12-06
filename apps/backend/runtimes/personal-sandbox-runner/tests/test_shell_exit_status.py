@@ -35,3 +35,10 @@ class ShellExitStatusTests(unittest.TestCase):
         self.assertTrue(result.is_error)
         self.assertIn('更新镜像', result.error_message)
         self.assertNotIn('pip install', result.error_message)
+
+    def test_failed_pip_install_marks_pkg_install_failed_and_suggests_local_tools(self):
+        with tempfile.TemporaryDirectory() as workspace, patch('dsh_modules.tools.WORKSPACE_DIR', workspace):
+            result = adapt_tool_output(execute_tool('bash', {'cmd': "pip3 install --no-index nonexistent_pkg_xyz_123"}))
+        self.assertTrue(result.is_error)
+        self.assertTrue(result.error.get('pkg_install_failed'))
+        self.assertIn('严禁继续重试', result.error_message)

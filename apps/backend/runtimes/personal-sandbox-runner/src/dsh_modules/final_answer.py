@@ -476,21 +476,35 @@ def finalize_agent_text(
         state = evaluate_answer_state(final_text, has_physical_artifact)
     elif state.needs_summary or has_pending_tool_calls:
         messages.append({"role": "assistant", "content": reply_text or None})
+        has_only_failed_evidence = bool(
+            execution_evidence
+            and not any(getattr(r, "is_success", False) for r in execution_evidence)
+            and not has_physical_artifact
+        )
         if state.is_hollow_claim:
             nudge_prompt = (
                 "【双通道完整交付要求】：你已完成交付物生成，但当前聊天回复仅包含简短的文件生成通知/下载卡片提示，缺失核心正文内容。"
                 "根据平台双通道交付原则，聊天对话中必须向用户呈现完整、清晰、结构化的核心成果与总结要点（例如天气明细、报告核心结论与结构化摘要）。"
                 "请直接在当前回复中输出详尽的 Markdown 正文回答，严禁仅回复'已生成/请看卡片'等空话！"
             )
+        elif has_only_failed_evidence:
+            nudge_prompt = (
+                "本轮工具调用均未成功获取有效数据。请严格对照工具调用命令与报错/附件状态原文，简明、如实向用户说明实际失败的步骤与原因"
+                "（严禁将包安装/命令执行失败误报为原始附件损坏，严禁编造未提取到的数值或输出冗长的通用计算公式表）。"
+            )
         else:
             nudge_prompt = "工具调用轮次已结束。请根据目前已探索和收集到的所有信息与仓库内容，直接给出深入、结构完整、详尽的最终中文回答（严禁输出中间过渡垫话或未执行的工具标签）。"
         messages.append({"role": "user", "content": nudge_prompt})
         try:
             from .summary_context import build_summary_messages
+            summary_max_tokens = (
+                2400 if has_only_failed_evidence
+                else max(2400, min(4096, getattr(policy, "max_tokens", 4096)))
+            )
             forced_res = call_model(
                 build_summary_messages(last_user_prompt, messages, execution_evidence, system_instruction=nudge_prompt),
                 model,
-                max_tokens=1200,
+                max_tokens=summary_max_tokens,
                 stream_deltas=False,
                 purpose="tool_loop",
                 timeout=policy.single_request_timeout,
@@ -498,6 +512,8 @@ def finalize_agent_text(
                 policy=policy
             )
             telemetry.record_llm_response(forced_res, is_first_round=False, purpose="final_summary")
+            if isinstance(forced_res, dict) and forced_res.get("finish_reason") == "length":
+                was_token_truncated = True
             forced_reply = forced_res.get("content", "") if isinstance(forced_res, dict) else str(forced_res)
             forced_clean = clean_output(forced_reply, is_guide=is_guide_intent) or forced_reply.strip()
 
@@ -520,14 +536,8 @@ def finalize_agent_text(
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError(f"Task total execution deadline ({policy.total_task_timeout}s) exceeded")
 
-        p_lower = (last_user_prompt or "").lower()
-        user_cmd = p_lower
-        if "用户指令：" in user_cmd:
-            user_cmd = user_cmd.split("用户指令：")[-1].strip()
-        elif "用户指令:" in user_cmd:
-            user_cmd = user_cmd.split("用户指令:")[-1].strip()
-        else:
-            user_cmd = re.sub(r'【(?:当前轮次用户上传附件|当前会话有效附件清单)】:[^\n]+\n?', '', user_cmd).strip()
+        from .analysis_request_text import user_instruction
+        user_cmd = user_instruction(last_user_prompt).lower()
 
         names_non_web_format = bool(
             re.search(r'(?:pptx?|slides?|幻灯片|演示文稿|pdf|docx?|word|xlsx?|excel)', user_cmd, re.I)
@@ -736,6 +746,18 @@ def finalize_agent_text(
             llm_calls = getattr(telemetry, "llm_invocations", 0) if telemetry else 0
             is_budget_exhausted = bool(llm_calls >= audit_ceiling)
             if not val_result.is_pass:
+                if telemetry and not telemetry.answer_validation:
+                    telemetry.answer_validation = {
+                        "status": "incomplete",
+                        "reason": "missing_metrics",
+                        "missing_metrics": list(val_result.missing_metrics),
+                        "satisfied_metrics": list(val_result.satisfied_metrics),
+                        "attempts": 0,
+                    }
+                    telemetry.record_guard("metric_contract", "reject", {
+                        "missing_metrics": list(val_result.missing_metrics),
+                        "satisfied_metrics": list(val_result.satisfied_metrics),
+                    })
                 # Rigorous verified publication exemption:
                 # Only exempt if update was published via formal workflow,
                 # or execution evidence has a verified on-disk published receipt.
@@ -760,9 +782,38 @@ def finalize_agent_text(
                             final_text = "本次比较结论尚未通过执行证据核验。" + contract_warning
                     elif "【指标核算未完成声明】" not in final_text:
                         final_text += contract_warning
+            elif telemetry and not telemetry.answer_validation:
+                telemetry.answer_validation = {
+                    "status": "incomplete" if was_token_truncated else "complete",
+                    "reason": "length" if was_token_truncated else "contract_satisfied",
+                    "satisfied_metrics": list(val_result.satisfied_metrics),
+                    "attempts": 0,
+                }
+                telemetry.record_guard("metric_contract", "accept", {
+                    "satisfied_metrics": list(val_result.satisfied_metrics),
+                })
 
     # 12. Sanitize and repair markdown image links (fixes blob URLs, relative paths and missing files)
     final_text = sanitize_and_repair_markdown_images(final_text, workspace_dir, turn_start_time=turn_start_time)
+
+    # 12.5. Visual honesty gate (disclose illegible cells & flag impossible calendar dates)
+    from .vision_honesty import audit_visual_honesty
+    final_text, honesty_meta = audit_visual_honesty(
+        final_text,
+        execution_evidence or [],
+        workspace=workspace_dir,
+    )
+    if honesty_meta.get("modified") and telemetry:
+        telemetry.record_guard("visual_honesty_gate", "enforced", honesty_meta)
+
+    # 12.6. Tolerant numeric grounding check for structured report answers
+    from .numeric_grounding import audit_numeric_grounding
+    final_text, grounding_meta = audit_numeric_grounding(
+        final_text,
+        execution_evidence or [],
+    )
+    if grounding_meta.get("flagged") and telemetry:
+        telemetry.record_guard("numeric_grounding", "warn", grounding_meta)
 
     # 13. Retrieval answer recovery pass
     from .retrieval_answer_recovery import ensure_retrieval_answer

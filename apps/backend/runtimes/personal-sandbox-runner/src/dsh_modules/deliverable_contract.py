@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, Tuple, List, Union, Any
 
 from .action_protocol import is_internal_plan_output
+from .analysis_request_text import attachment_header_filenames, user_instruction
 from .telemetry import format_dsh_marker
 
 
@@ -87,15 +88,16 @@ def unwrap_outer_markdown_fence(text: str) -> str:
 
 
 def requests_markdown_artifact(prompt: str) -> bool:
-    if not prompt:
+    request = user_instruction(prompt)
+    if not request:
         return False
     from .skill_router import is_text_only_request, is_term_negated
-    if is_text_only_request(prompt):
+    if is_text_only_request(request):
         return False
-    if is_term_negated(prompt, "md") or is_term_negated(prompt, "markdown") or is_term_negated(prompt, "文件"):
+    if is_term_negated(request, "md") or is_term_negated(request, "markdown") or is_term_negated(request, "文件"):
         return False
     # 过滤 URL 链接，防止 URL 路径中的 .md（如 https://github.com/.../SKILL.md）被误判为 Markdown 交付物生成请求
-    clean_prompt = re.sub(r'https?://[^\s]+', '', prompt)
+    clean_prompt = re.sub(r'https?://[^\s]+', '', request)
     if not clean_prompt.strip():
         return False
     # If the prompt merely specifies markdown format/table in chat without requesting a physical file
@@ -111,7 +113,8 @@ def requests_markdown_artifact(prompt: str) -> bool:
 def resolve_markdown_filename(prompt: str, candidate_text: str = "") -> str:
     """Resolves an explicit safe filename or derives a stable default from the request topic."""
     # 过滤 prompt 中的 URL，避免将网页链接中的文件名（如 docx/SKILL.md）误认作目标生成产物名称
-    clean_prompt = re.sub(r'https?://[^\s]+', '', prompt or '')
+    request = user_instruction(prompt)
+    clean_prompt = re.sub(r'https?://[^\s]+', '', request or '')
     for source in (clean_prompt, candidate_text or ""):
         q_match = QUOTED_MARKDOWN_RE.search(source)
         if q_match:
@@ -126,7 +129,7 @@ def resolve_markdown_filename(prompt: str, candidate_text: str = "") -> str:
             if candidate and candidate.lower().endswith(".md") and candidate != ".md":
                 return candidate
 
-    lower = (prompt or "").lower()
+    lower = (request or "").lower()
     parts = []
     if any(token in lower for token in ("最新", "近期", "latest", "recent")):
         parts.append("latest")
@@ -358,8 +361,8 @@ def is_code_or_script_content(text: str) -> bool:
 
 def resolve_pdf_filename(prompt: str, fallback_stem: str = "result") -> str:
     """Resolves an explicit safe PDF filename from the prompt or derives a stable default."""
-    if prompt:
-        clean_prompt = re.sub(r'【(?:当前轮次用户上传附件|当前会话有效附件清单|当前上下文聚焦文档)】:[^\n]+', '', prompt).strip()
+    clean_prompt = user_instruction(prompt)
+    if clean_prompt:
 
         m_explicit = re.search(
             r'(?:文件名|名为|命名为|保存为|输出为|生成为)\s*[:：=]?\s*[\'"`]?([a-zA-Z0-9_\-\.\u4e00-\u9fa5]+\.pdf)[\'"`]?',
@@ -403,11 +406,11 @@ def resolve_pdf_filename(prompt: str, fallback_stem: str = "result") -> str:
                         return f"{cand_stem}_英文版.pdf"
                 return f"{cand_stem}.pdf"
 
-        # 若在附件信封中存在原文件名，翻译任务优先以原文件名为基底添加语言后缀
+        # 若在附件信封头中存在原文件名，翻译任务优先以原文件名为基底添加语言后缀（绝不扫描预览正文）
         if is_trans_or_convert:
-            m_att = re.search(r'【(?:当前轮次用户上传附件|当前会话有效附件清单|当前上下文聚焦文档)】:\s*([^\s（\n]+\.pdf)', prompt)
-            if m_att:
-                att_stem = Path(m_att.group(1)).stem
+            att_pdfs = [fn for fn in attachment_header_filenames(prompt) if fn.lower().endswith(".pdf")]
+            if att_pdfs:
+                att_stem = Path(att_pdfs[0]).stem
                 if is_zh and not att_stem.endswith(("_中文版", "_zh", "_cn", "_中文")):
                     return f"{att_stem}_中文版.pdf"
                 if is_ja and not att_stem.endswith(("_日文版", "_ja", "_jp", "_日语版")):
@@ -669,12 +672,13 @@ def materialize_config_or_code_deliverable(
     """
     from .skill_router import is_text_only_request, is_term_negated
 
-    if not prompt or not final_text or is_text_only_request(prompt):
+    request = user_instruction(prompt)
+    if not request or not final_text or is_text_only_request(request):
         return []
 
     # Quick pre-filter: only proceed if prompt contains technical keywords
     wants_any_tech = bool(
-        re.search(r'(?:dockerfile|docker-compose|脚本|\.sh\b|\.py\b|\.sql\b)', prompt, re.I)
+        re.search(r'(?:dockerfile|docker-compose|脚本|\.sh\b|\.py\b|\.sql\b)', request, re.I)
     )
     if not wants_any_tech:
         return []

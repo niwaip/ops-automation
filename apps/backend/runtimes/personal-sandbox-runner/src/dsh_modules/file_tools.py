@@ -497,6 +497,18 @@ def prepare_multimodal_image_attachment(
     )
 
 
+def _vision_error(code: str, message: str, file_path: Any = None, **extra_data: Any):
+    from .tool_result import ToolResult, TextToolOutput
+    data = {"kind": "vision_error", "code": code, **extra_data}
+    provenance = {"tool": "vision_inspect"}
+    if file_path is not None:
+        provenance["file_path"] = str(file_path)
+    return TextToolOutput(
+        message,
+        ToolResult.error(code=code, message=message, data=data, provenance=provenance, text=message),
+    )
+
+
 def inspect_image(
     image_path: str,
     prompt: str = "",
@@ -506,19 +518,41 @@ def inspect_image(
     model_name: Optional[str] = None,
     max_tokens: Optional[int] = None,
     telemetry: Optional[Any] = None,
-    purpose: str = "image_inspection"
-) -> str:
+    purpose: str = "image_inspection",
+    crop_box: Optional[Any] = None,
+    header_box: Optional[Any] = None,
+    stub_box: Optional[Any] = None,
+):
     """
     Inspects, analyzes, and extracts visual information/OCR text from an image file
     or scanned PDF located in /workspace or /knowledge via multimodal vision model proxy.
-    Supports multi-page PDFs with targeted page extraction or multi-page stitching.
+    Supports lossless single-page extraction, normalized region cropping, and multi-page stitching.
     """
     assert_not_timed_out(deadline, "image vision inspection")
     p, err = resolve_sandboxed_path(image_path, for_write=False, for_outbound=False)
     if err:
-        return f"无法识别图片：{err}"
+        return _vision_error("vision_invalid_path", f"无法识别图片：{err}", image_path)
     if not p.exists():
-        return f"图片文件未找到: {image_path}"
+        return _vision_error("vision_file_not_found", f"图片文件未找到: {image_path}", p)
+
+    from .pdf_vision_crop import (
+        crop_and_compose_region,
+        encode_vision_image,
+        extract_pdf_page_image,
+        is_dense_visual_page,
+        normalize_box,
+        parse_pdf_target_pages,
+    )
+    from .vision_honesty import build_neutral_vision_prompt
+
+    try:
+        has_crop = normalize_box(crop_box) is not None
+        if header_box is not None:
+            normalize_box(header_box)
+        if stub_box is not None:
+            normalize_box(stub_box)
+    except ValueError as box_err:
+        return _vision_error("vision_invalid_crop_box", f"【视觉裁剪参数错误】{box_err}", p)
 
     suffix = p.suffix.lower()
     mime_map = IMAGE_MIME_MAP
@@ -526,12 +560,17 @@ def inspect_image(
     image_bytes = None
     mime = "image/jpeg"
     pdf_page_meta = ""
+    vision_detail = "auto"
+    already_encoded = False
 
     if suffix == ".pdf":
         from .visual_reading_policy import pdf_visual_allowed
         if not pdf_visual_allowed(p, os.environ.get('DSH_USER_REQUEST', '')):
-            return (f"【PDF 文本优先】{p.name} 未启用视觉读取；请使用 read_file 按行分段读取原生文本。"
-                    "当前调用未发送图片或调用视觉模型。")
+            return _vision_error(
+                "vision_policy_blocked",
+                f"【PDF 文本优先】{p.name} 未启用视觉读取；请使用 read_file 按行分段读取原生文本。当前调用未发送图片或调用视觉模型。",
+                p,
+            )
         try:
             import io
             from PIL import Image
@@ -551,94 +590,100 @@ def inspect_image(
                     pass
 
             # 2. 解析请求的页码（优先显式 page 参数，缺省时从 prompt 探测）
-            target_pages = []
-            raw_page_str = str(page).strip() if page is not None else ""
-
-            if not raw_page_str and prompt:
-                m_range = re.search(r'第\s*(\d+)\s*(?:至|到|-)\s*(\d+)\s*页', prompt)
-                m_single = re.search(r'第\s*(\d+)\s*页', prompt) or re.search(r'page\s*(\d+)', prompt, re.I)
-                if m_range:
-                    p_start, p_end = int(m_range.group(1)), int(m_range.group(2))
-                    target_pages = list(range(max(1, min(p_start, p_end)), min(total_pages, max(p_start, p_end)) + 1))
-                elif m_single:
-                    target_pages = [int(m_single.group(1))]
-
-            if not target_pages and raw_page_str:
-                if raw_page_str.lower() in ("all", "全部", "所有", "整份"):
-                    target_pages = list(range(1, min(total_pages, 4) + 1))
-                elif "-" in raw_page_str:
-                    parts = raw_page_str.split("-", 1)
-                    try:
-                        s_p, e_p = int(parts[0].strip()), int(parts[1].strip())
-                        target_pages = list(range(max(1, min(s_p, e_p)), min(total_pages, max(s_p, e_p)) + 1))
-                    except ValueError:
-                        pass
-                elif "," in raw_page_str or "，" in raw_page_str:
-                    parts = re.split(r'[,，\s]+', raw_page_str)
-                    for pt in parts:
-                        if pt.isdigit():
-                            target_pages.append(int(pt))
-                elif raw_page_str.isdigit():
-                    target_pages = [int(raw_page_str)]
-
+            target_pages = parse_pdf_target_pages(total_pages, page=page, prompt=prompt)
             if not target_pages:
-                target_pages = [1]
-
-            target_pages = [pg for pg in target_pages if 1 <= pg <= total_pages]
-            if not target_pages:
-                return f"【PDF 识别提示】指定的页码超出文档范围（文档共 {total_pages} 页，收到请求: {page}）。"
+                return _vision_error(
+                    "vision_page_out_of_range",
+                    f"【PDF 识别提示】指定的页码超出文档范围（文档共 {total_pages} 页，收到请求: {page}）。",
+                    p,
+                )
 
             # 限制单次拼接最多 4 页，避免超长条带拉伸导致的 ViT 超时与文字模糊
             if len(target_pages) > 4:
-                return ("【PDF 分页范围超限】单次视觉读取最多4页，本次未读取请求范围。"
-                        "请拆成每批不超过4页的调用，并按实际返回页码连续读取。")
+                return _vision_error(
+                    "vision_page_limit_exceeded",
+                    "【PDF 分页范围超限】单次视觉读取最多4页，本次未读取请求范围。请拆成每批不超过4页的调用，并按实际返回页码连续读取。",
+                    p,
+                )
 
-            # 3. 光栅化渲染指定页
-            rendered_images = []
-            try:
-                import pdf2image
-                first_p = min(target_pages)
-                last_p = max(target_pages)
-                raw_imgs = pdf2image.convert_from_path(str(p), dpi=150, first_page=first_p, last_page=last_p)
-                for pg in target_pages:
-                    idx = pg - first_p
-                    if 0 <= idx < len(raw_imgs):
-                        rendered_images.append((pg, raw_imgs[idx]))
-            except Exception:
-                pass
+            if len(target_pages) > 1 and has_crop:
+                return _vision_error(
+                    "vision_crop_requires_single_page",
+                    "【视觉裁剪参数错误】局部区域裁剪仅支持单页 PDF，请指定单个 page。",
+                    p,
+                )
 
-            # 备选：pypdf 提取位图对象
-            if not rendered_images:
+            # 3. 提取单页无损原图 / 300 DPI 光栅化，或多页 150 DPI 网格拼接
+            if len(target_pages) == 1:
+                curr_p = target_pages[0]
+                single_img = None
                 try:
-                    import pypdf
-                    reader = pypdf.PdfReader(str(p))
-                    for pg in target_pages:
-                        if pg - 1 < len(reader.pages):
-                            page_obj = reader.pages[pg - 1]
-                            if getattr(page_obj, "images", None) and len(page_obj.images) > 0:
-                                sorted_imgs = sorted(page_obj.images, key=lambda img: len(img.data), reverse=True)
-                                img_data = sorted_imgs[0].data
-                                img_obj = Image.open(io.BytesIO(img_data))
-                                rendered_images.append((pg, img_obj))
+                    single_img = extract_pdf_page_image(p, curr_p, dpi=300, prefer_embedded_original=True)
                 except Exception:
-                    pass
+                    single_img = None
 
-            if not rendered_images:
-                txt_fallback = read_workspace_file(str(p), max_chars=max_chars, deadline=deadline, model_name=model_name)
-                return f"【PDF 识别提示】文档 {p.name} 无法提取第 {target_pages} 页有效图像，已尝试提取纯文本内容：\n{txt_fallback}"
+                if single_img is None:
+                    txt_fallback = read_workspace_file(str(p), max_chars=max_chars, deadline=deadline, model_name=model_name)
+                    return _vision_error(
+                        "vision_pdf_no_image",
+                        f"【PDF 识别提示】文档 {p.name} 无法提取第 {target_pages} 页有效图像，已尝试提取纯文本内容：\n{txt_fallback}",
+                        p,
+                    )
 
-            # 4. 生成单页或多页合成图（多页时采用 2 列网格高清平铺排版，避免极端长条图拉伸）
-            if len(rendered_images) == 1:
-                curr_p, single_img = rendered_images[0]
-                buf = io.BytesIO()
-                single_img.convert("RGB").save(buf, format="JPEG", quality=85)
-                image_bytes = buf.getvalue()
-                mime = "image/jpeg"
-                pdf_page_meta = f"【PDF 视觉分析上下文：当前检测的是第 {curr_p} 页 / 全档共 {total_pages} 页】\n"
+                crop_desc = ""
+                if has_crop:
+                    working_img = crop_and_compose_region(
+                        single_img, crop_box, header_box=header_box, stub_box=stub_box
+                    )
+                    image_bytes, mime, vision_detail = encode_vision_image(working_img, cropped=True)
+                    crop_desc = f" [局部高清裁剪: {crop_box}]"
+                else:
+                    dense_page = is_dense_visual_page(single_img)
+                    image_bytes, mime, vision_detail = encode_vision_image(
+                        single_img, dense=dense_page, cropped=False
+                    )
+                already_encoded = True
+
+                pdf_page_meta = f"【PDF 视觉分析上下文：当前检测的是第 {curr_p} 页 / 全档共 {total_pages} 页{crop_desc}】\n"
                 if total_pages > 1:
                     pdf_page_meta += f"（提示：如需查看其他页面，请调用 vision_inspect(file_path='{p.name}', page=页码)，例如 page=2）\n"
                 pdf_page_meta += "（业务交互指引：以上仅为工具内部定位上下文。在最终回复用户时，请直接给出业务要点与提取内容，切勿向用户照抄或复读工具内部页码声明！）\n"
             else:
+                rendered_images = []
+                try:
+                    import pdf2image
+                    first_p = min(target_pages)
+                    last_p = max(target_pages)
+                    raw_imgs = pdf2image.convert_from_path(str(p), dpi=150, first_page=first_p, last_page=last_p)
+                    for pg in target_pages:
+                        idx = pg - first_p
+                        if 0 <= idx < len(raw_imgs):
+                            rendered_images.append((pg, raw_imgs[idx]))
+                except Exception:
+                    pass
+
+                if not rendered_images:
+                    try:
+                        import pypdf
+                        reader = pypdf.PdfReader(str(p))
+                        for pg in target_pages:
+                            if pg - 1 < len(reader.pages):
+                                page_obj = reader.pages[pg - 1]
+                                if getattr(page_obj, "images", None) and len(page_obj.images) > 0:
+                                    sorted_imgs = sorted(page_obj.images, key=lambda img: len(img.data), reverse=True)
+                                    img_obj = Image.open(io.BytesIO(sorted_imgs[0].data))
+                                    rendered_images.append((pg, img_obj))
+                    except Exception:
+                        pass
+
+                if not rendered_images:
+                    txt_fallback = read_workspace_file(str(p), max_chars=max_chars, deadline=deadline, model_name=model_name)
+                    return _vision_error(
+                        "vision_pdf_no_image",
+                        f"【PDF 识别提示】文档 {p.name} 无法提取第 {target_pages} 页有效图像，已尝试提取纯文本内容：\n{txt_fallback}",
+                        p,
+                    )
+
                 n_imgs = len(rendered_images)
                 cols = 2
                 rows = (n_imgs + cols - 1) // cols
@@ -685,50 +730,82 @@ def inspect_image(
                 pdf_page_meta += "（业务交互指引：以上排版与页码说明仅为工具内部定位上下文。在最终回复用户时，请直接给出业务要点与提取内容，切勿向用户照抄或复读工具内部页码声明！）\n"
         except Exception as e:
             assert_not_timed_out(deadline, "image vision inspection")
-            return f"从 PDF 提取页面图片失败 ({p.name}): {e}"
+            return _vision_error("vision_pdf_extract_failed", f"从 PDF 提取页面图片失败 ({p.name}): {e}", p)
     elif suffix in mime_map:
         mime = mime_map[suffix]
         try:
             with open(p, "rb") as f:
                 image_bytes = f.read()
         except Exception as e:
-            return f"读取图片文件失败 ({p.name}): {e}"
+            return _vision_error("vision_file_read_failed", f"读取图片文件失败 ({p.name}): {e}", p)
     else:
-        return f"【文件格式不支持】文件 ({p.name}) 并非支持的图片或扫描文档格式（支持 jpg, png, webp, gif, bmp, pdf）。"
+        return _vision_error(
+            "vision_unsupported_format",
+            f"【文件格式不支持】文件 ({p.name}) 并非支持的图片或扫描文档格式（支持 jpg, png, webp, gif, bmp, pdf）。",
+            p,
+        )
 
     diag_err = validate_image_bytes(p, image_bytes or b"", suffix=suffix if suffix != ".pdf" else ".jpg")
     if diag_err:
-        return diag_err
+        return _vision_error("vision_image_invalid", diag_err, p)
 
-    max_dim = 2048 if suffix == ".pdf" else 1800
-    image_bytes, mime = _optimize_image_bytes_for_vision(image_bytes, mime, max_dimension=max_dim)
+    if not already_encoded:
+        if has_crop:
+            import io
+            from PIL import Image
+            with Image.open(io.BytesIO(image_bytes)) as raw_img:
+                cropped_img = crop_and_compose_region(raw_img, crop_box, header_box=header_box, stub_box=stub_box)
+                image_bytes, mime, vision_detail = encode_vision_image(cropped_img, cropped=True)
+        else:
+            max_dim = 2048 if suffix == ".pdf" else 1800
+            image_bytes, mime = _optimize_image_bytes_for_vision(image_bytes, mime, max_dimension=max_dim)
 
     to_vision = check_deadline(deadline, default_timeout=120.0)
-    call_id = uuid.uuid4().hex
-    started = time.monotonic()
-    usage = {}
-    response_model = model_name or os.environ.get('DSH_MODEL') or 'default'
-    if telemetry:
-        telemetry.checkpoint('model_started', {'call_id': call_id, 'purpose': purpose, 'model': model_name or 'default'})
+    from .telemetry import get_active_telemetry
+    from .tool_result import ToolResult, TextToolOutput
+    effective_telemetry = telemetry if telemetry is not None else get_active_telemetry()
+    target_model = model_name or os.environ.get("DSH_MODEL") or "default"
     try:
         from .model_image_transport import request_image_completion
-        analysis_prompt = prompt.strip() if prompt and prompt.strip() else (
-            "请详细分析并解读这张图片/扫描件的内容，识别并提取图中的所有关键文字（OCR）、表格数据、条款与主体信息，给出清晰准确的中文说明。")
-        if pdf_page_meta:
-            analysis_prompt = pdf_page_meta + '\n只分析本次实际提供的页面，不推测其他页面。\n' + analysis_prompt
+        if purpose == "pdf_page_review":
+            analysis_prompt = prompt.strip() if prompt and prompt.strip() else (
+                "请详细分析并解读这张图片/扫描件的内容，识别并提取图中的所有关键文字（OCR）、表格数据、条款与主体信息，给出清晰准确的中文说明。")
+            if pdf_page_meta:
+                analysis_prompt = pdf_page_meta + '\n只分析本次实际提供的页面，不推测其他页面。\n' + analysis_prompt
+        else:
+            analysis_prompt = build_neutral_vision_prompt(
+                prompt,
+                pdf_page_meta=pdf_page_meta,
+                cropped=has_crop,
+            )
         from .runtime_policy import RuntimePolicy
-        target_model = model_name or os.environ.get("DSH_MODEL") or "default"
-        resp_data = request_image_completion(image_bytes, mime, analysis_prompt, target_model,
-            max_tokens=max_tokens if max_tokens is not None else RuntimePolicy.from_env().max_tokens,
-            timeout=to_vision, api_endpoint=f"{DEFAULT_PROXY_URL.rstrip('/')}/chat/completions",
-            api_key=VIRTUAL_API_KEY)
+        effective_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else min(4096, max(1024, RuntimePolicy.from_env().max_tokens))
+        )
+        resp_data = request_image_completion(
+            image_bytes,
+            mime,
+            analysis_prompt,
+            target_model,
+            max_tokens=effective_max_tokens,
+            timeout=to_vision,
+            telemetry=effective_telemetry,
+            purpose=purpose,
+            api_endpoint=f"{DEFAULT_PROXY_URL.rstrip('/')}/chat/completions",
+            api_key=VIRTUAL_API_KEY,
+            detail=vision_detail,
+        )
         response_model = resp_data.get('model') or target_model
         assert_not_timed_out(deadline, "image vision inspection")
-        usage = resp_data.get('usage') or {}
         choices = resp_data.get("choices", [])
         if purpose == 'pdf_page_review' and choices and choices[0].get('finish_reason') not in ('stop', None):
-            return ('页面检查响应不完整：model=' + str(resp_data.get('model', target_model))
-                    + ', finish_reason=' + str(choices[0].get('finish_reason')) + '；停止正文重写。')
+            msg = (
+                '页面检查响应不完整：model=' + str(response_model)
+                + ', finish_reason=' + str(choices[0].get('finish_reason')) + '；停止正文重写。'
+            )
+            return _vision_error("vision_incomplete_review", msg, p, model=response_model)
         if choices:
             content = choices[0].get("message", {}).get("content", "")
             if content and content.strip():
@@ -741,11 +818,36 @@ def inspect_image(
                             except Exception:
                                 pass
                 meta_prefix = f"{pdf_page_meta}\n" if pdf_page_meta else ""
-                return f"{meta_prefix}【文档/图片 ({p.name}) 视觉分析与内容识别结果】:\n{content[:max_chars]}"
+                rendered = f"{meta_prefix}【文档/图片 ({p.name}) 视觉分析与内容识别结果】:\n{content[:max_chars]}"
+                prov = {"tool": "vision_inspect", "file_path": str(p), "model": response_model}
+                if page is not None:
+                    prov["page"] = page
+                if has_crop:
+                    prov["crop_box"] = crop_box
+                if header_box is not None:
+                    prov["header_box"] = header_box
+                if stub_box is not None:
+                    prov["stub_box"] = stub_box
+                return TextToolOutput(
+                    rendered,
+                    ToolResult.success(
+                        data=rendered,
+                        text=rendered,
+                        provenance=prov,
+                    ),
+                )
         if purpose == 'pdf_page_review':
-            return ('页面检查服务返回空正文：model=' + str(resp_data.get('model', target_model))
-                    + '；这不是页面内容缺陷，停止正文重写。')
-        return f"【系统提示】附件 ({p.name}) 属于扫描件/图片，当前选定模型未能识别解析出有效文字内容，无法解析。"
+            msg = (
+                '页面检查服务返回空正文：model=' + str(response_model)
+                + '；这不是页面内容缺陷，停止正文重写。'
+            )
+            return _vision_error("vision_empty_response", msg, p, model=response_model)
+        return _vision_error(
+            "vision_empty_response",
+            f"【系统提示】附件 ({p.name}) 属于扫描件/图片，当前选定模型未能识别解析出有效文字内容，无法解析。",
+            p,
+            model=response_model,
+        )
     except TimeoutError:
         raise
     except urllib.error.HTTPError as he:
@@ -758,25 +860,41 @@ def inspect_image(
         except Exception:
             pass
         if "cannot identify image" in err_msg.lower() or "unidentified" in err_msg.lower():
-            return f"【图片格式异常或损坏】附件 ({p.name}) 二进制流无法被视觉模型解码识别（上游解析失败: {err_msg or he}）。"
-        return f"【系统提示】附件 ({p.name}) 视觉分析请求异常 ({he.code}): {err_msg or he}"
+            return _vision_error(
+                "vision_image_invalid",
+                f"【图片格式异常或损坏】附件 ({p.name}) 二进制流无法被视觉模型解码识别（上游解析失败: {err_msg or he}）。",
+                p,
+                status_code=he.code,
+            )
+        return _vision_error(
+            "vision_http_error",
+            f"【系统提示】附件 ({p.name}) 视觉分析请求异常 ({he.code}): {err_msg or he}",
+            p,
+            status_code=he.code,
+        )
     except urllib.error.URLError as ue:
         if isinstance(getattr(ue, "reason", None), socket.timeout) or "timed out" in str(ue).lower():
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("Task total execution deadline exceeded during image vision inspection")
         assert_not_timed_out(deadline, "image vision inspection")
-        return f"【系统提示】附件 ({p.name}) 图像分析网络请求失败，无法解析: {ue}"
+        return _vision_error(
+            "vision_network_error",
+            f"【系统提示】附件 ({p.name}) 图像分析网络请求失败，无法解析: {ue}",
+            p,
+        )
     except Exception as e:
         assert_not_timed_out(deadline, "image vision inspection")
         if "cannot identify image" in str(e).lower():
-            return f"【图片格式异常或损坏】附件 ({p.name}) 二进制流无法被视觉模型识别解析: {e}"
-        return f"【系统提示】附件 ({p.name}) 视觉分析异常: {e}"
-
-    finally:
-        if telemetry:
-            telemetry.record_auxiliary_call(purpose=purpose, usage=usage,
-                total_ms=(time.monotonic() - started) * 1000,
-                model=response_model, call_id=call_id)
+            return _vision_error(
+                "vision_image_invalid",
+                f"【图片格式异常或损坏】附件 ({p.name}) 二进制流无法被视觉模型识别解析: {e}",
+                p,
+            )
+        return _vision_error(
+            "vision_execution_error",
+            f"【系统提示】附件 ({p.name}) 视觉分析异常: {e}",
+            p,
+        )
 
 
 def read_workspace_file(

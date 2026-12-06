@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from .analysis_request_text import user_instruction
+
 
 def has_delivery_failure(text: str) -> bool:
     """Legacy text boundary; structured workflows bypass HTML recovery entirely."""
@@ -269,14 +271,7 @@ def materialize_requested_html(
             return None, False
 
     # 3. 校验意图：用户明确要求 HTML / 网页 / 单页 / 报告，或模型声称输出了 HTML 文件
-    p_lower = (prompt or "").lower()
-    user_cmd = p_lower
-    if "用户指令：" in user_cmd:
-        user_cmd = user_cmd.split("用户指令：")[-1].strip()
-    elif "用户指令:" in user_cmd:
-        user_cmd = user_cmd.split("用户指令:")[-1].strip()
-    else:
-        user_cmd = re.sub(r'【(?:当前轮次用户上传附件|当前会话有效附件清单)】:[^\n]+\n?', '', user_cmd).strip()
+    user_cmd = user_instruction(prompt).lower()
 
     text_lower = (final_text or "").lower()
     names_non_web_format = bool(

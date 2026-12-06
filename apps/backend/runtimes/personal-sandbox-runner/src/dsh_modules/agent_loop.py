@@ -163,9 +163,13 @@ def run_agent_loop(
     user_declarations: Optional[Dict[str, Any]] = None,
     delivery_session_id: Optional[str] = None,
     mcp_readonly_skill_id: Optional[str] = None,
+    active_skill_id: Optional[str] = None,
+    attachment_profiles: Optional[List[Dict[str, Any]]] = None,
 ) -> AgentLoopResult:
     """Executes the multi-turn ReAct tool calling loop up to max_rounds."""
     active_tools = tools if tools is not None else get_sandbox_tools()
+    from .skill_tool_policy import resolve_skill_policy
+    active_skill_policy = resolve_skill_policy(active_skill_id)
     from .mcp_execution import McpExecutionGate
     mcp_gate = McpExecutionGate(mcp_readonly_skill_id, user_prompt or _extract_last_user_prompt(messages))
     pdf_repair_required = False
@@ -189,6 +193,8 @@ def run_agent_loop(
     reset_turn_results()
     from .pdf_preview_tool import reset_pdf_renders
     reset_pdf_renders()
+    from .pdf_vision_crop import reset_vision_view_cache
+    reset_vision_view_cache()
     from .user_declarations import bind_user_declarations
     declaration = bind_user_declarations(user_declarations)
     if declaration:
@@ -255,7 +261,8 @@ def run_agent_loop(
     visual_terms = ("图表", "柱状图", "折线图", "饼图", "散点图", "雷达图", "html", "看板", "大屏", "网页", "可视化", "绘图", "画图", "生成图")
     artifact_terms = ("word文档", "pdf文件", "ppt演示", "下载链接")
     # 仅检测真实用户指令部分，严禁将输入附件信封（如 .xlsx）当作输出交付物需求
-    _target_prompt = re.sub(r'【(?:当前轮次用户上传附件|当前会话有效附件清单|当前上下文聚焦文档)】:[^\n]+', '', last_user_prompt or '')
+    from .analysis_request_text import user_instruction
+    _target_prompt = user_instruction(last_user_prompt)
     has_visual_or_deliverable = bool(
         expected_deliverables
         or is_generate_intent
@@ -328,6 +335,7 @@ def run_agent_loop(
 
     round_idx = 0
     consecutive_tool_errors = 0
+    consecutive_pkg_install_errors = 0
     consecutive_comparison_errors = 0
     consecutive_plan_syntax_errors = 0
     while round_idx < max_rounds:
@@ -343,8 +351,12 @@ def run_agent_loop(
             print(f"⚠️ [Harness Timeout] 总任务执行已达到硬截止时间 ({policy.total_task_timeout}s)，立即终止", flush=True)
             raise TimeoutError(f"Task total execution deadline ({policy.total_task_timeout}s) exceeded")
 
-        # 对多轮长程循环中的前序超大工具回包执行就地语义折叠，防止 Prompt 产生 O(N^2) 滚雪球膨胀
-        ContextBudget.compact_active_loop_messages(messages, min_chars_to_compact=2500)
+        # 仅在活跃上下文总量超过预算时，才对最早的超大前序工具回包执行就地折叠，避免误抹近轮结构化事实
+        ContextBudget.compact_active_loop_messages(
+            messages,
+            min_chars_to_compact=policy.compact_tool_min_chars,
+            max_total_chars=policy.max_active_loop_chars,
+        )
         round_tools, mcp_choice = mcp_gate.select(active_tools, execution_evidence)
 
         try:
@@ -572,7 +584,7 @@ def run_agent_loop(
                 executed_calls_history=executed_calls_history,
             )
 
-            action, guard_msg, max_rounds = _check_no_tool_assertion_guard(
+            decision = _check_no_tool_assertion_guard(
                 reply_text=reply_text,
                 last_user_prompt=last_user_prompt,
                 round_idx=round_idx,
@@ -595,9 +607,20 @@ def run_agent_loop(
                 model=model,
                 deadline=deadline,
                 workspace_dir=WORKSPACE_DIR,
+                attachment_profiles=attachment_profiles,
+                session_files=session_files,
             )
+            action, guard_msg, max_rounds = decision
             if action == "continue":
                 guard_nudges_count += 1
+                if getattr(decision, "category", "") in {
+                    "fake_tool_claim", "fake_tool_transcript", "unread_visual_pdf",
+                    "internal_plan", "promising_action", "tool_argument_leak",
+                    "zero_tool_calculation", "deliverable_missing", "artifact_assertion",
+                } and active_tools:
+                    force_tool_choice = True
+                sys.stdout.write("<<<DSH_DELTA_RESET>>>\n")
+                sys.stdout.flush()
                 messages.append({"role": "assistant", "content": reply_text})
                 messages.append({"role": "user", "content": guard_msg})
                 round_idx += 1
@@ -634,7 +657,8 @@ def run_agent_loop(
             last_user_prompt=last_user_prompt,
             execution_evidence=execution_evidence,
             allowed_tool_names=[t.get("function", {}).get("name", t.get("name", ""))
-                                for t in (round_tools if mcp_choice else active_tools)]
+                                for t in (round_tools if mcp_choice else active_tools)],
+            active_skill_policy=active_skill_policy,
         )
 
         from .pdf_translation_workflow import candidate_handoff
@@ -683,6 +707,20 @@ def run_agent_loop(
             last_tool = (last_err.provenance or {}).get("tool") or ""
             err_code = getattr(last_err, "error_code", "") or ""
             err_msg = getattr(last_err, "error_message", "") or ""
+            err_info = getattr(last_err, "error", None) or {}
+            if last_tool == "bash" and err_info.get("pkg_install_failed"):
+                consecutive_pkg_install_errors += 1
+                if consecutive_pkg_install_errors == 2:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "【系统强制纠偏】：在线安装命令已连续 2 次失败，当前沙箱禁止/无法通过 pip 或 apt 安装新包。"
+                            "严禁再次执行 pip/apt 安装！请立即改用已激活技能的自带脚本（scripts/）、"
+                            "沙箱预装库（如 pypdfium2/pdfplumber/pypdf/openpyxl）或 vision_inspect / read_file 工具。"
+                        ),
+                    })
+            else:
+                consecutive_pkg_install_errors = 0
             is_plan_syntax_error = (
                 err_code in ("invalid_analysis_plan", "invalid_query_plan", "invalid_plan_schema")
                 or err_msg.startswith("plan：")
@@ -724,10 +762,15 @@ def run_agent_loop(
                                 messages[-1]["content"] = messages[-1].get("content", "") + fallback_hint
         elif execution_evidence and execution_evidence[-1].is_success:
             consecutive_tool_errors = 0
+            consecutive_pkg_install_errors = 0
             consecutive_plan_syntax_errors = 0
             last_tool = (execution_evidence[-1].provenance or {}).get("tool") or ""
             if last_tool in ("compare_spreadsheet_columns", "aggregate_spreadsheet", "analyze_spreadsheet", "check_spreadsheet_equations", "validate_spreadsheet_rows", "plan_spreadsheet_update"):
                 consecutive_comparison_errors = 0
+
+        if consecutive_pkg_install_errors >= 3:
+            print(f"⚠️ [Harness Package Install Guard] 在线安装命令连续失败 {consecutive_pkg_install_errors} 次，主动终止避免继续浪费轮次与超时", flush=True)
+            break
 
         max_consecutive_errors = int(os.getenv("DSH_MAX_CONSECUTIVE_TOOL_ERRORS", "8"))
         if consecutive_tool_errors >= max_consecutive_errors:
@@ -897,13 +940,15 @@ def run_agent_loop(
             final_step = call_model_proxy(
                 build_summary_messages(last_user_prompt, messages, execution_evidence),
                 model,
-                max_tokens=1200,
+                max_tokens=2400,
                 stream_deltas=False,
                 timeout=policy.single_request_timeout,
                 deadline=deadline,
                 purpose="tool_loop"
             )
             telemetry.record_llm_response(final_step, is_first_round=False, purpose="final_summary")
+            if isinstance(final_step, dict) and final_step.get("finish_reason") == "length":
+                was_token_truncated = True
             reply_text = (final_step.get("content") or "") if isinstance(final_step, dict) else str(final_step or "")
             break
 

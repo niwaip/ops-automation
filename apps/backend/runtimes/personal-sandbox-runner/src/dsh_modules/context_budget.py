@@ -4,7 +4,7 @@ Safely manages token and character allocations across history, files, and tool o
 """
 
 import json
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 
 
 class ContextBudget:
@@ -38,9 +38,12 @@ class ContextBudget:
         return cls.clip_text(skill_content, max_chars, suffix="\n...[⚠️ 技能规范超出预算已安全截断]")
 
     @classmethod
-    def clip_tool_result(cls, result: str, max_chars: int = 10000) -> str:
+    def clip_tool_result(cls, result: str, max_chars: int = 24000) -> str:
         """Clips execution result of tools to prevent context blowup."""
-        suffix = f"\n...[⚠️ 工具输出超过 {max_chars} 字符已自动截断。💡 建议：可使用 grep/head/tail 缩小输出范围，或使用 read_file 分片读取]"
+        suffix = (
+            f"\n...[⚠️ 工具输出超过 {max_chars} 字符已自动截断，被截断的后半部分不可见。"
+            "严禁猜测或补全被截断的数据；💡 建议：缩小查询范围（如精确指定 --row/--slots 或 grep/head/tail）或写入文件后分片读取]"
+        )
         return cls.clip_text(result, max_chars, suffix=suffix)
 
     @classmethod
@@ -60,19 +63,39 @@ class ContextBudget:
         )
         return compacted
 
+    @staticmethod
+    def _estimate_messages_chars(messages: List[Dict[str, Any]]) -> int:
+        total = 0
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, str):
+                total += len(content)
+            elif content is not None:
+                total += len(str(content))
+            if msg.get("tool_calls"):
+                total += len(json.dumps(msg["tool_calls"], ensure_ascii=False))
+        return total
+
     @classmethod
     def compact_active_loop_messages(
         cls,
         messages: List[Dict[str, Any]],
-        min_chars_to_compact: int = 2500
+        min_chars_to_compact: int = 2500,
+        max_total_chars: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Compacts verbose historical tool outputs (such as massive read_file slices) within the current
         ReAct agent loop in-place, while strictly preserving tool_call_id contract for Function Calling API.
-        Keeps the current round's tool results intact for immediate reasoning, and folds earlier bulky tool
-        payloads into concise semantic stubs. Prevents O(N^2) token explosion in long-document multi-round reads.
+        When max_total_chars is provided, compaction only triggers once total active context exceeds the budget
+        and stops as soon as the context fits again, avoiding premature loss of earlier structured tool facts.
         """
         if not messages or len(messages) <= 3:
+            return messages
+
+        total_chars = cls._estimate_messages_chars(messages) if max_total_chars and max_total_chars > 0 else None
+        if total_chars is not None and total_chars <= max_total_chars:
             return messages
 
         # 找到最后一条 assistant 消息的索引。最后一条 assistant 之后追加的工具回包属于当前轮次，必须完整保留
@@ -84,6 +107,8 @@ class ContextBudget:
             return messages
 
         for idx, msg in enumerate(messages):
+            if total_chars is not None and total_chars <= max_total_chars:
+                break
             if not isinstance(msg, dict) or msg.get("role") != "tool":
                 continue
             # 仅折叠最后一条 assistant 消息之前的旧轮次工具回包（即非当前轮次的旧回包）
@@ -108,10 +133,13 @@ class ContextBudget:
                 header = first_line[:120] if len(first_line) > 120 else first_line
                 stub = (
                     f"{header}\n"
-                    f"[✅ 前序工具输出已完成分析。为控制多轮上下文预算，原始 {orig_len} 字符已安全归档折叠。]"
+                    f"[⚠️ 前序工具输出（原始 {orig_len} 字符）已为控制上下文预算折叠；"
+                    f"具体明细数值已不在当前上下文中，若需引用其中数据必须重新调用工具查询，严禁凭记忆估算或编造。]"
                 )
 
             msg["content"] = stub
+            if total_chars is not None:
+                total_chars -= (orig_len - len(stub))
 
         return messages
 

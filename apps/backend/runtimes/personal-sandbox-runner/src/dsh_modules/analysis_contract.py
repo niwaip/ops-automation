@@ -554,6 +554,28 @@ def _build_fallback_contract(prompt: str, domain: Optional[str] = None) -> Analy
                     period=period,
                 ))
 
+    # 5.5 供需/产销类定量报表提问兜底（仅在前序通用/领域词典均未匹配到指标时触发）
+    if not requested_metrics and not is_catalog_only and re.search(r'(?:多少台|各是多少|分别是多少|月数)', clean_prompt):
+        report_measure_specs = [
+            ("生产", [r'生产(?:台数|量)?']),
+            ("销售", [r'销售(?:台数|量)?', r'零售(?:台数|量)?']),
+            ("订单", [r'(?<!剩余)订单(?:台数|量)?']),
+            ("在库", [r'在库(?:台数|量)?(?!月数)']),
+            ("剩余订单", [r'剩余订单(?:台数|量)?(?!月数)']),
+            ("年计差", [r'年计差']),
+            ("前回差", [r'前回差']),
+            ("在库月数", [r'在库月数', r'在库/剩余订单月数']),
+            ("剩余订单月数", [r'剩余订单月数', r'在库/剩余订单月数']),
+        ]
+        for m_name, pats in report_measure_specs:
+            if any(re.search(p, clean_prompt) for p in pats):
+                requested_metrics.append(MetricRequirement(
+                    name=m_name,
+                    aliases=[re.escape(m_name)] + [p for p in pats if "在库/剩余订单月数" not in p],
+                    expected_type="number",
+                    period=period,
+                ))
+
     # 6. 定性咨询场景中，匹配到的指标（如“如何提升毛利率”中的毛利率）属于咨询议题，而非底层公式取数
     if is_advisory and not is_explicit_calc:
         for m in requested_metrics:

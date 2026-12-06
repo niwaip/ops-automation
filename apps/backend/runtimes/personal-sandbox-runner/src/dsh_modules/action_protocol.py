@@ -160,7 +160,7 @@ def is_internal_plan_output(text: str) -> bool:
     planning_language = bool(
         re.search(
             r"(?:\bStep\s*1\b|\bI\s+(?:will|need to|shall)\b|"
-            r"(?:我将|我需要|接下来|第一步).{0,40}(?:搜索|检索|调用|执行|写入|保存))",
+            r"(?:我将|我需要|接下来|第一步|下一步|首先[，,]?).{0,40}(?:搜索|检索|调用|执行|写入|保存|获取|提取|运行))",
             stripped,
             re.I | re.S,
         )
@@ -168,7 +168,14 @@ def is_internal_plan_output(text: str) -> bool:
     has_function_call = any(
         _parse_function_call_line(line) is not None for line in stripped.splitlines()
     )
-    if planning_language and has_function_call:
+    has_fenced_shell_cmd = bool(
+        re.search(
+            r"```(?:bash|sh|shell)\s*\n[\s\S]*?(?:python3?\s+|/opt/dsh/|/workspace/|report_cli\.py)[\s\S]*?```",
+            stripped,
+            re.I,
+        )
+    )
+    if planning_language and (has_function_call or has_fenced_shell_cmd):
         return True
 
     # 自然语言计划草稿与未执行行动承诺（如“我将调用 web_search 补充检索... 检索完成后给出归纳”）
@@ -199,6 +206,30 @@ def is_internal_plan_output(text: str) -> bool:
     if has_scaffold and (dangling_promise or "调用" in stripped or "检索" in stripped):
         return True
 
+    return False
+
+
+_FAKE_TRANSCRIPT_TAG_RE = re.compile(
+    r"\[(?:Available Tools|调用工具|工具调用结果|工具返回|Tool Call|Tool Result)\]",
+    re.I,
+)
+_FAKE_PLACEHOLDER_CELL_RE = re.compile(
+    r"(?:需要读取具体数值|根据PDF读取的数值|\*\*\s*需要读取\s*\*\*)",
+    re.I,
+)
+
+
+def detect_fake_tool_transcript(text: str) -> bool:
+    """Detects plain-text fabricated tool transcripts or placeholder tables emitted without tool calls."""
+    if not text or not text.strip():
+        return False
+    tags = _FAKE_TRANSCRIPT_TAG_RE.findall(text)
+    if len(tags) >= 2:
+        return True
+    if re.search(r"\[Available Tools\]", text, re.I) and _FAKE_TRANSCRIPT_TAG_RE.search(text):
+        return True
+    if tags and _FAKE_PLACEHOLDER_CELL_RE.search(text):
+        return True
     return False
 
 

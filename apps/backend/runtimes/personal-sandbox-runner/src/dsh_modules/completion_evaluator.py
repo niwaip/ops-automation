@@ -16,9 +16,11 @@ from .analysis_validation import validate_reply_against_contract
 from .deliverable_detection import detect_missing_claimed_artifacts, detect_missing_requested_deliverable
 from .action_protocol import (
     is_internal_plan_output,
+    detect_fake_tool_transcript,
     has_explicit_reminder_intent,
     detect_retrieval_mismatch_disclaimer,
 )
+from .visual_reading_policy import unread_visual_pdf_files
 from .agent_loop_helpers import (
     detect_passive_deflection,
     detect_unexecuted_tool_argument_leak,
@@ -246,6 +248,8 @@ def evaluate_no_tool_turn(
     model: Optional[str] = None,
     deadline: Optional[float] = None,
     workspace_dir: Optional[str] = None,
+    attachment_profiles: Optional[List[Dict[str, Any]]] = None,
+    session_files: Optional[List[str]] = None,
 ) -> CompletionDecision:
     """
     Evaluates assertion guards when model returns text without tool calls.
@@ -332,18 +336,29 @@ def evaluate_no_tool_turn(
 
     bumped_max_rounds = min(hard_ceiling, max_rounds + 1)
 
-    # 0. 内部计划与伪工具调用拦截（优先于预算放行，绝不允许将计划草稿当作完成答复直接呈现）
-    if not is_guide_intent and is_internal_plan_output(reply_text):
+    # 0. 内部计划与伪工具调用拦截（优先于预算放行，绝不允许将计划草稿或伪造工具输出当作完成答复）
+    if not is_guide_intent and not executed_calls_history and effective_tools and detect_fake_tool_transcript(reply_text):
+        if round_idx < hard_ceiling - 1 and guard_nudges_count < 3:
+            print("⚡ [Harness Fake Transcript Guard] 检测到模型在未调用真实工具时伪造工具调用/返回文本，正在强制触发真实工具调用...", flush=True)
+            msg = (
+                "【系统工具调用强制纠偏】：你在正文中模拟输出了 `[Available Tools]`、`[调用工具]` 或 `[工具返回]` 等伪造工具轨迹，"
+                "但沙箱记录显示你【未通过 Function Calling 协议发起任何真实工具调用】！\n"
+                "严禁在正文中文本模拟工具执行或使用“需要读取具体数值”占位！请立即通过原生 Function Calling 协议调用可用工具获取真实数据。"
+            )
+            return CompletionDecision("continue", msg, bumped_max_rounds, category="fake_tool_transcript")
+
+    if not is_guide_intent and not is_explicit_code_request(last_user_prompt) and is_internal_plan_output(reply_text):
         if round_idx < hard_ceiling - 1 and guard_nudges_count < 3:
             print("⚡ [Harness Plan Guard] 检测到内部执行草稿，正在引导模型调用工具或输出最终结果...", flush=True)
             msg = (
-                "【系统行动执行拦截】：检测到当前输出仍为内部执行计划或工具调用预告（尚未实际执行任何工具）。\n"
-                "严禁仅向用户输出预告或行动草稿！若需检索或查看内容，请立即通过 Function Calling 协议调用对应工具；"
-                "若不调用工具，请直接向用户给出最终结论。"
+                "【系统行动执行拦截】：检测到当前输出仍为内部执行计划、未执行的终端代码块或工具调用预告。\n"
+                "严禁在正文中直接贴出 ```bash 命令块替代工具调用！请立即通过 Function Calling 协议调用 `bash` 等可用工具实际执行，"
+                "拿到真实结果后再向用户给出最终结论。"
             )
             return CompletionDecision("continue", msg, bumped_max_rounds, category="internal_plan")
 
-    max_guard_nudges = 2 if is_generate_intent else 1
+    has_metric_contract = bool(not is_guide_intent and build_analysis_contract(last_user_prompt or "").has_metrics)
+    max_guard_nudges = 2 if (is_generate_intent or has_metric_contract) else 1
     if guard_nudges_count >= max_guard_nudges or round_idx >= hard_ceiling - 1:
         if execution_evidence is not None and round_idx < hard_ceiling - 1:
             validation = validate_reply_against_contract(build_analysis_contract(last_user_prompt),
@@ -396,6 +411,33 @@ def evaluate_no_tool_turn(
             f"再向用户提供准确的内容归纳与分析！"
         )
         return CompletionDecision("continue", msg, bumped_max_rounds, category="unexecuted_url_fetch")
+
+    # 0.3 扫描件/未读视觉 PDF 零工具调用拦截
+    effective_files = (
+        session_files
+        if session_files is not None
+        else [f for f in os.getenv("DSH_SESSION_ATTACHMENTS", "").split(",") if f.strip()]
+    )
+    unread_visual_pdfs = unread_visual_pdf_files(effective_files, attachment_profiles, execution_evidence)
+    available_names = {
+        (t.get("function", {}).get("name") or t.get("name", "")).lower()
+        for t in (effective_tools or [])
+    }
+    if (
+        not is_guide_intent
+        and not executed_calls_history
+        and unread_visual_pdfs
+        and (available_names & {"vision_inspect", "pdf_zone_extract", "bash"})
+        and round_idx < hard_ceiling - 1
+    ):
+        print(f"⚡ [Harness Visual PDF Guard] 检测到扫描件 PDF {unread_visual_pdfs} 尚未执行任何视觉/切片工具，正在强制触发工具调用...", flush=True)
+        preferred = "bash（按激活技能切图）或 vision_inspect" if "bash" in available_names else "vision_inspect / pdf_zone_extract"
+        msg = (
+            f"【系统扫描件 PDF 读取拦截】：附件 {', '.join(unread_visual_pdfs)} 为扫描件/视觉PDF（原生文本层未包含正文），"
+            f"当前尚未执行任何视觉或切片提取工具，绝不允许在未读取图像内容前直接作答或占位！\n"
+            f"请立即通过 Function Calling 协议调用 {preferred} 读取该 PDF 的实际内容后再回答。"
+        )
+        return CompletionDecision("continue", msg, bumped_max_rounds, category="unread_visual_pdf")
 
     # 0.5 已生成 Excel 交付物的数据与公式门禁
     invalid_workbooks = find_invalid_new_workbooks(effective_workspace, start_ts)

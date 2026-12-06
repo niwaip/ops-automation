@@ -333,9 +333,65 @@ SANDBOX_TOOLS = [
                     "prompt": {
                         "type": "string",
                         "description": "针对该图片或页面的具体分析指令或问题"
+                    },
+                    "crop_box": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "可选。归一化局部裁剪区域 [x0, y0, x1, y1]，范围 0~1，用于放大识别密集表格的局部区块"
+                    },
+                    "header_box": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "可选。归一化顶部列头参考带 [x0, y0, x1, y1]，与 crop_box 联合拼接以保留列对齐"
+                    },
+                    "stub_box": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "可选。归一化左侧行名参考带 [x0, y0, x1, y1]，与 crop_box 联合拼接以保留行对齐"
                     }
                 },
                 "required": ["file_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pdf_zone_extract",
+            "description": "按通用文档视觉领域知识配置对单份或多份扫描版 PDF 执行受控并发分区高清提取、反幻觉契约校验与跨文档来源溯源对齐；未命中任何领域配置的陌生 PDF 会平滑回退通用视觉解析路径。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_paths": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "待提取的一份或多份 PDF 文件名或工作区相对路径列表"
+                    },
+                    "profile_id": {
+                        "type": "string",
+                        "description": "可选。显式指定已注册的领域视觉知识配置 ID；留空时自动按文件名与版面指纹匹配"
+                    },
+                    "zone_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选。仅提取指定的分区 ID 列表，默认提取全部配置分区"
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": "可选。补充聚焦的提取关注点"
+                    },
+                    "max_concurrency": {
+                        "type": "integer",
+                        "description": "可选。最大受控并发提取工作线程数（默认按领域配置或 <= 4）"
+                    }
+                },
+                "required": ["file_paths"]
             }
         }
     },
@@ -705,7 +761,35 @@ def execute_tool(tool_name: str, params: dict, deadline: Optional[float] = None)
         prompt = params.get("prompt") or params.get("instruction") or params.get("query") or ""
         page = params.get("page") or params.get("page_number") or params.get("page_no") or params.get("pages")
         current_model = os.environ.get("DSH_MODEL") or None
-        res = inspect_image(str(fpath), prompt, page=page, deadline=deadline, model_name=current_model)
+        from .telemetry import get_active_telemetry
+        res = inspect_image(
+            str(fpath),
+            prompt,
+            page=page,
+            deadline=deadline,
+            model_name=current_model,
+            telemetry=get_active_telemetry(),
+            crop_box=params.get("crop_box"),
+            header_box=params.get("header_box"),
+            stub_box=params.get("stub_box"),
+        )
+
+    elif name_clean in ["pdf_zone_extract", "extract_pdf_zones"]:
+        from .multi_pdf_zone_engine import run_pdf_zone_extract_tool
+        from .telemetry import get_active_telemetry
+        raw_paths = params.get("file_paths") or params.get("files") or params.get("file_path") or []
+        if isinstance(raw_paths, str):
+            raw_paths = [p.strip() for p in raw_paths.split(",") if p.strip()]
+        res = run_pdf_zone_extract_tool(
+            raw_paths,
+            profile_id=params.get("profile_id"),
+            zone_ids=params.get("zone_ids"),
+            prompt=params.get("prompt") or params.get("query") or "",
+            max_concurrency=params.get("max_concurrency"),
+            deadline=deadline,
+            model_name=os.environ.get("DSH_MODEL") or None,
+            telemetry=get_active_telemetry(),
+        )
 
     elif name_clean in ["bash", "cmd", "terminal", "sh", "exec"]:
         cmd = params.get("cmd") or params.get("command") or ""

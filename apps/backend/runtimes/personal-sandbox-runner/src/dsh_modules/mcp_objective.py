@@ -1,6 +1,8 @@
 """Bounded objective diagnostics and completion checks, using the disclosed tool index only."""
 import re
 
+from .analysis_request_text import user_instruction
+
 
 def _description(text):
     return re.sub(r'[（(][^）)]{0,160}[）)]', '', str(text or '')[:1200])
@@ -10,7 +12,7 @@ def selected_objective(prompt, skill_id):
     from .mcp_runtime import known_tools
     from .skill_router import extract_query_features
     from .intent_lexicon import STOP_WORDS, GENERIC_VERBS
-    features = set(extract_query_features(prompt)) - set(STOP_WORDS) - set(GENERIC_VERBS)
+    features = set(extract_query_features(user_instruction(prompt))) - set(STOP_WORDS) - set(GENERIC_VERBS)
     ranked = []
     for tool in known_tools(skill_id):
         terms = set(extract_query_features(_description(tool.get('description'))))
@@ -40,7 +42,7 @@ def record_mcp_route(prompt, route, telemetry):
     skills = available_mcp_skills()
     if not skills:
         return
-    scores = SemanticSkillMatcher(skills).match(prompt)
+    scores = SemanticSkillMatcher(skills).match(user_instruction(prompt))
     selected = next((s for s in skills if s['id'] == route.skill_id), None)
     telemetry.record_guard('mcp_skill_route', 'selected' if selected else 'not_selected', {
         'selected_skill': selected['id'] if selected else None,

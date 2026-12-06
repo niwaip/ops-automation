@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from .analysis_request_text import user_instruction
 from .intent_contract import is_network_search_forbidden
 
 # 结构性/来源边界词（非实体与技术词堆叠）
@@ -55,6 +56,7 @@ def plan_retrieval(prompt: str, *, web_available: bool, routed_search: bool = Fa
     Determines resource permissions and prefetch scope.
     Eliminates fragile keyword lists, letting ReAct thinking handle dynamic web searches.
     """
+    prompt = user_instruction(prompt)
     if knowledge_available is None:
         env_val = os.environ.get("DSH_KNOWLEDGE_ENABLED")
         if env_val is not None:
@@ -110,6 +112,7 @@ def plan_retrieval(prompt: str, *, web_available: bool, routed_search: bool = Fa
 
 def retrieval_guidance(prompt: str, *, has_personal: bool, has_web: bool,
                        web_available: bool) -> str:
+    prompt = user_instruction(prompt)
     plan = plan_retrieval(prompt, web_available=web_available, knowledge_available=has_personal)
     if not (has_personal or has_web or web_available):
         return ''

@@ -93,7 +93,7 @@ class VisionPdfPagesTests(unittest.TestCase):
         self.assertIn("第 2 页", res)
         self.assertIn("全档共 3 页", res)
         self.assertIn("这是第2页的内容", res)
-        mock_pdf2image.assert_called_with(str(self.pdf_path.resolve()), dpi=150, first_page=2, last_page=2)
+        mock_pdf2image.assert_called_with(str(self.pdf_path.resolve()), dpi=300, first_page=2, last_page=2)
 
     @patch("dsh_modules.file_tools.validate_image_bytes", return_value=None)
     @patch("pdf2image.convert_from_path")
@@ -115,7 +115,7 @@ class VisionPdfPagesTests(unittest.TestCase):
         res = inspect_image(str(self.pdf_path), prompt="请详细查看第3页的内容")
         self.assertIn("第 3 页", res)
         self.assertIn("第3页产品规格参数", res)
-        mock_pdf2image.assert_called_with(str(self.pdf_path.resolve()), dpi=150, first_page=3, last_page=3)
+        mock_pdf2image.assert_called_with(str(self.pdf_path.resolve()), dpi=300, first_page=3, last_page=3)
 
     @patch("dsh_modules.file_tools.validate_image_bytes", return_value=None)
     @patch("pdf2image.convert_from_path")

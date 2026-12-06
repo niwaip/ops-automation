@@ -3,6 +3,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Optional
 
+from .analysis_request_text import user_instruction
 from .retrieval_policy import RetrievalPlan, plan_retrieval
 from .retrieval_evidence import render_personal_context, select_evidence
 
@@ -32,12 +33,13 @@ def retrieve_context(prompt, skill_res, *, existing_history, session_files,
     from .tools import scan_personal_knowledge, perform_multi_web_search
     from .personal_knowledge_search import get_last_scanned_knowledge_files, retain_scanned_knowledge_files
     from .web_tools import enrich_search_context_with_pages
-    query = SkillRouter.resolve_contextual_query(prompt, existing_history)
+    request = user_instruction(prompt)
+    query = SkillRouter.resolve_contextual_query(request, existing_history)
     attachment_only = bool(session_files and not skill_res.is_knowledge_intent
-        and not any(k in prompt for k in ['知识库', '个人空间', '我的文档', '我的资料', '历史成果'])
+        and not any(k in request for k in ['知识库', '个人空间', '我的文档', '我的资料', '历史成果'])
         and ((skill_res.is_inspect_intent and not skill_res.is_generate_intent and not skill_res.requires_execution)
              or is_document_translation_task(prompt, skill_res)))
-    plan = plan_retrieval(prompt, resolved_query=query, web_available=web_available,
+    plan = plan_retrieval(request, resolved_query=query, web_available=web_available,
         routed_search=bool(skill_res.is_search_intent or weather_intent),
         attachment_only=attachment_only,
         document_task=bool(skill_res.is_generate_intent or skill_res.skill_id in
@@ -57,7 +59,7 @@ def retrieve_context(prompt, skill_res, *, existing_history, session_files,
     web = ''
     # 前置明确目标 URL 直取：当用户指令包含明确目标网址时，直接抓取正文作为核心第一手事实
     import re
-    explicit_urls = [u.rstrip('.,;') for u in re.findall(r'https?://[^\s)\]>"`]+', prompt or '')]
+    explicit_urls = [u.rstrip('.,;') for u in re.findall(r'https?://[^\s)\]>"`]+', request or '')]
     if plan.web_allowed and explicit_urls:
         from .tools import fetch_page
         for target_url in explicit_urls[:2]:

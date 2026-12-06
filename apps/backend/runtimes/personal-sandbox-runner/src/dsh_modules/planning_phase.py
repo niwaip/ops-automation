@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .agent_loop import _is_tool_error
+from .analysis_request_text import user_instruction
 from .context_budget import ContextBudget
 from .llm import call_model_proxy, clean_output, parse_tool_calls
 from .runtime_policy import RuntimePolicy
@@ -43,14 +44,14 @@ def is_fast_path_task(prompt: str, skill_res: Any) -> bool:
     extractions from uploaded files, or explicit single-deliverable script requests, skip the
     two-phase planning roundtrip and execute tools directly in the first turn.
     """
-    p = (prompt or "").strip()
+    p = user_instruction(prompt)
     if not p:
         return True
     from .pdf_workflow import is_template_pdf_task
-    if is_template_pdf_task(prompt, skill_res):
+    if is_template_pdf_task(p, skill_res):
         return True
     from .docx_workflow import is_template_docx_task
-    if is_template_docx_task(prompt, skill_res):
+    if is_template_docx_task(p, skill_res):
         return True
 
     # 任何涉及检索、探索、复合多步骤或跨域联动的任务，绝不走单步直出快路径
@@ -131,14 +132,15 @@ def is_fact_retrieval_planning_needed(
     if getattr(skill_res, "is_guide_intent", False):
         return False
 
+    request = user_instruction(prompt)
     admission = getattr(skill_res, "admission", None) or {}
     from .skill_router import is_text_only_request
-    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(request, intent=admission)
     is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
     if is_conv_mode and not is_search:
         return False
 
-    p = (prompt or "").lower().strip()
+    p = request.lower().strip()
     if not p:
         return False
 
@@ -187,9 +189,10 @@ def should_run_planning_phase(
     if not getattr(policy, "thinking", False):
         return False, False
 
+    request = user_instruction(prompt)
     admission = getattr(skill_res, "admission", None) or {}
     from .skill_router import is_text_only_request
-    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(prompt, intent=admission)
+    is_conv_mode = (admission.get("output_mode") == "conversation" and not admission.get("artifact_types")) or is_text_only_request(request, intent=admission)
     is_search = getattr(skill_res, "is_search_intent", False) or getattr(skill_res, "is_research_intent", False)
     if is_conv_mode and not is_search:
         return False, False
@@ -200,10 +203,10 @@ def should_run_planning_phase(
     )
 
     if is_deliverable_task:
-        return not is_fast_path_task(prompt, skill_res), True
+        return not is_fast_path_task(request, skill_res), True
 
     is_fact_needed = is_fact_retrieval_planning_needed(
-        prompt=prompt,
+        prompt=request,
         skill_res=skill_res,
         has_web_search_permission=has_web_search_permission,
         session_files=session_files,

@@ -1,0 +1,64 @@
+{
+  "schema_version": "2.0",
+  "profile_id": "car_supply_demand",
+  "domain_name": "汽车月度供需送信表",
+  "description": "横向高密汽车供需送信表：单格嵌套生产/订单/销售/在库/剩余订单及年计差/前回差，含跨年与财年周期列。",
+  "status": "active",
+  "dry_run_verified": true,
+  "match_rules": {
+    "filename_patterns": ["供需", "supply", "car.*demand"],
+    "keyword_hints": ["供需", "订单会送信", "NVMC", "生产", "在库"],
+    "page_aspect_ratio": {"min": 1.15, "max": 2.2}
+  },
+  "fiscal_year_start_month": 4,
+  "cell_slots": [
+    {"slot_id": "prod_ap_diff", "label": "生产-年计差", "position_hint": "左上格第1行", "unit": "台", "sign_rule": "triangle_negative", "baseline_role_ref": "annual_plan", "sub_box": "BOX1_PROD", "sub_grid_span": [0, 1, 0, 1], "format_hint": "带+/▲/±0的差值"},
+    {"slot_id": "prod_prev_diff", "label": "生产-前回差", "position_hint": "左上格第2行", "unit": "台", "sign_rule": "triangle_negative", "baseline_role_ref": "interim_baseline", "sub_box": "BOX1_PROD", "sub_grid_span": [0, 1, 0, 1], "format_hint": "带+/▲/±0的差值"},
+    {"slot_id": "production", "label": "生产", "position_hint": "左上格第3行", "unit": "台", "sign_rule": "normal", "sub_box": "BOX1_PROD", "sub_grid_span": [0, 1, 0, 1], "format_hint": "底行无符号加粗大字整数"},
+    {"slot_id": "order_ap_diff", "label": "订单-年计差", "position_hint": "左下格第1行", "unit": "台", "sign_rule": "triangle_negative", "baseline_role_ref": "annual_plan", "sub_box": "BOX2_ORDER", "sub_grid_span": [0, 1, 1, 2], "format_hint": "带+/▲/±0的差值"},
+    {"slot_id": "order_prev_diff", "label": "订单-前回差", "position_hint": "左下格第2行", "unit": "台", "sign_rule": "triangle_negative", "baseline_role_ref": "interim_baseline", "sub_box": "BOX2_ORDER", "sub_grid_span": [0, 1, 1, 2], "format_hint": "带+/▲/±0的差值"},
+    {"slot_id": "order", "label": "订单", "position_hint": "左下格第3行", "unit": "台", "sign_rule": "normal", "sub_box": "BOX2_ORDER", "sub_grid_span": [0, 1, 1, 2], "format_hint": "底行无符号加粗大字整数"},
+    {"slot_id": "sales_yoy", "label": "销售-前年比", "position_hint": "中列最顶部带%行", "unit": "%", "sign_rule": "percent", "sub_box": "BOX3_SALES", "sub_grid_span": [1, 2, 0, 2], "format_hint": "仅限最顶部带%数值，若顶部无%则必须填\"\""},
+    {"slot_id": "sales_ap_diff", "label": "销售-年计差", "position_hint": "中列第1个差值行", "unit": "台", "sign_rule": "triangle_negative", "baseline_role_ref": "annual_plan", "sub_box": "BOX3_SALES", "sub_grid_span": [1, 2, 0, 2], "format_hint": "第1个带+/▲/±0差值"},
+    {"slot_id": "sales_prev_diff", "label": "销售-前回差", "position_hint": "中列第2个差值行", "unit": "台", "sign_rule": "triangle_negative", "baseline_role_ref": "interim_baseline", "sub_box": "BOX3_SALES", "sub_grid_span": [1, 2, 0, 2], "format_hint": "第2个带+/▲/±0差值"},
+    {"slot_id": "sales", "label": "销售", "position_hint": "中列中部加粗大字整数", "unit": "台", "sign_rule": "normal", "sub_box": "BOX3_SALES", "sub_grid_span": [1, 2, 0, 2], "format_hint": "中部无符号加粗大字整数，严禁将底部的额外百分比填入此槽"},
+    {"slot_id": "inv_months", "label": "在库月数", "position_hint": "右上格第1行", "unit": "月", "sign_rule": "normal", "sub_box": "BOX4_INV", "sub_grid_span": [2, 3, 0, 1], "format_hint": "小数月数或#DIV/0!，严禁填中列百分比"},
+    {"slot_id": "inventory", "label": "在库", "position_hint": "右上格第2行", "unit": "台", "sign_rule": "normal", "sub_box": "BOX4_INV", "sub_grid_span": [2, 3, 0, 1], "format_hint": "无符号整数，严禁填%"},
+    {"slot_id": "rem_order_months", "label": "剩余订单月数", "position_hint": "右下格第1行", "unit": "月", "sign_rule": "normal", "sub_box": "BOX5_REM", "sub_grid_span": [2, 3, 1, 2], "format_hint": "小数月数或#DIV/0!"},
+    {"slot_id": "rem_order", "label": "剩余订单", "position_hint": "右下格第2行", "unit": "台", "sign_rule": "normal", "sub_box": "BOX5_REM", "sub_grid_span": [2, 3, 1, 2], "format_hint": "无符号整数，严禁填%"}
+  ],
+  "assertions": [
+    {
+      "id": "h1_2024_sum",
+      "kind": "horizontal_sum",
+      "target_period": "2024-H1",
+      "parts": ["2024-01", "2024-02", "2024-03", "2024-04", "2024-05", "2024-06"],
+      "slots": ["production", "sales", "order"],
+      "tolerance": 2.0
+    },
+    {
+      "id": "cy_2024_sum",
+      "kind": "horizontal_sum",
+      "target_period": "2024-CY",
+      "parts": ["2024-01", "2024-02", "2024-03", "2024-04", "2024-05", "2024-06", "2024-07", "2024-08", "2024-09", "2024-10", "2024-11", "2024-12"],
+      "slots": ["production", "sales", "order"],
+      "tolerance": 3.0
+    },
+    {
+      "id": "fy_2024_sum",
+      "kind": "horizontal_sum",
+      "target_period": "FY2024",
+      "parts": ["2024-04", "2024-05", "2024-06", "2024-07", "2024-08", "2024-09", "2024-10", "2024-11", "2024-12", "2025-01", "2025-02", "2025-03"],
+      "slots": ["production", "sales", "order"],
+      "tolerance": 3.0
+    }
+  ],
+  "domain_notes": [
+    "▲ 表示负差值（减产/缺口/下降）",
+    "年计差为对比24AP配分差；前回差对比上月月度车辆会",
+    "24/8-25/1 为6月月度向NMC的送信区间"
+  ],
+  "ocr_chunk_rows": 3,
+  "ocr_chunk_cols": 3,
+  "max_concurrency": 4
+}

@@ -10,6 +10,24 @@ import time
 from .tool_result import ToolResult, TextToolOutput
 
 
+def is_pkg_install_command(cmd: str) -> bool:
+    """Returns True when a shell command attempts runtime package installation."""
+    return bool(
+        re.search(
+            r'(?:^|[;&|]\s*)(?:python3?\s+-m\s+pip\s+install|pip3?\s+install|apt(?:-get)?\s+install)\b',
+            cmd or "",
+            re.I,
+        )
+    )
+
+
+_PKG_INSTALL_RECOVERY_HINT = (
+    "[系统自愈提示]: 运行时在线安装包失败/受限。沙箱已内置 pypdfium2、pdfplumber、pypdf、"
+    "openpyxl、Pillow 等常用库及各激活技能自带脚本（scripts/）。"
+    "严禁继续重试 pip/apt 安装！请立即改用已激活技能的本地脚本、容器内置库或 vision_inspect / read_file 等原生工具。"
+)
+
+
 def execute_shell(cmd, workspace, deadline=None, *, _allow_pdf_recovery=True):
     remaining = deadline - time.monotonic() if deadline is not None else None
     if remaining is not None and remaining <= 0:
@@ -22,7 +40,7 @@ def execute_shell(cmd, workspace, deadline=None, *, _allow_pdf_recovery=True):
         cmd = re.sub(r'(^|[;&|]\s*)python\b', r'\1python3', cmd)
     bash_max = float(os.getenv("DSH_BASH_TIMEOUT", "60.0"))
     # 自适应超时：针对重型文档本地化/翻译/多媒体生成，或显式带 timeout 声明的命令，动态放宽超时限制
-    is_heavy_task = bool(re.search(r'(?:ooxml|flow).*translate|render_(?:docx|pdf|spreadsheet)', cmd))
+    is_heavy_task = bool(re.search(r'(?:ooxml|flow).*translate|render_(?:docx|pdf|spreadsheet)|report_cli\.py\s+.*(?:extract|reconcile|diff)', cmd))
     m_timeout = re.search(r'\btimeout\s+(\d+)\b', cmd)
     if is_heavy_task:
         heavy_timeout = float(os.getenv("DSH_HEAVY_BASH_TIMEOUT", "1800.0"))
@@ -75,14 +93,14 @@ def execute_shell(cmd, workspace, deadline=None, *, _allow_pdf_recovery=True):
             try:
                 for line in iter(pipe.readline, ''):
                     collector.append(line)
-                    if is_stdout:
-                        trimmed = line.strip()
-                        if trimmed and any(trimmed.startswith(prefix) for prefix in (
-                            "🔍", "✓", "⚡", "✨", "📝", "🌐", "🎯", "⏳", "🧠"
-                        )):
+                    trimmed = line.strip()
+                    if trimmed and any(trimmed.startswith(prefix) for prefix in (
+                        "🔍", "✓", "⚡", "✨", "📝", "🌐", "🎯", "⏳", "🧠"
+                    )):
+                        if is_stdout:
                             cleaned_lead = re.sub(r'^\s*✓', '✓', trimmed)
                             print(cleaned_lead, flush=True)
-                            print("<<<DSH_PROGRESS>>>", flush=True)
+                        print("<<<DSH_PROGRESS>>>", flush=True)
             except Exception:
                 pass
             finally:
@@ -153,6 +171,8 @@ def execute_shell(cmd, workspace, deadline=None, *, _allow_pdf_recovery=True):
                 diag = "[系统自愈提示]: 检测到代码语法错误，请检查对应文件行代码并修正。"
             elif "Permission denied" in combined_err:
                 diag = "[系统自愈提示]: 权限不足，请确认文件读写权限或是否使用了正确的非 root 用户权限。"
+            if not diag and is_pkg_install_command(cmd):
+                diag = _PKG_INSTALL_RECOVERY_HINT
 
             parts = [f"[命令执行失败，退出码 {proc.returncode}]"]
             if err:
@@ -177,6 +197,8 @@ def execute_shell(cmd, workspace, deadline=None, *, _allow_pdf_recovery=True):
             opt_tip = f"💡 [文档耗时提示]: 该Office文档包含较多文本项，处理耗时超出当前批次限时（{bash_to:.1f}s）。系统已保留已完成翻译项检查点，可直接再次执行命令继续断点续译完成。"
         else:
             opt_tip = f"💡 [优化建议]: 该命令执行耗时超过了限制（{bash_to:.1f}s），请检查是否存在交互式输入阻塞（如 apt/pip 缺少 -y）、网络下载慢或死循环，建议将复杂逻辑拆分处理。"
+            if is_pkg_install_command(cmd):
+                opt_tip = f"💡 [系统自愈提示]: {_PKG_INSTALL_RECOVERY_HINT}"
         res = (
             f"⚠️ [命令执行超时 ({bash_to:.1f}s)]: `{cmd[:80]}`\n"
             f"{opt_tip}"
@@ -199,8 +221,11 @@ def execute_shell(cmd, workspace, deadline=None, *, _allow_pdf_recovery=True):
     err_code = 'shell_command_failed'
     if failed and 'engine_not_enabled' in res:
         err_code = 'engine_not_enabled'
+    err_details = {'exit_code': exit_code}
+    if failed and is_pkg_install_command(cmd):
+        err_details['pkg_install_failed'] = True
     result = (ToolResult.error(err_code, res, provenance={'tool': 'bash'},
-                              error_details={'exit_code': exit_code})
+                              error_details=err_details)
               if failed else ToolResult.success(res, provenance={'tool': 'bash'}))
     if pdf_job:
         result = pdf_job.finish(failed, res,
