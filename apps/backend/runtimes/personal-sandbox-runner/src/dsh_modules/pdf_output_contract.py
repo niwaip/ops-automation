@@ -3,12 +3,12 @@
 import re
 
 
+from .analysis_request_text import user_instruction
+
+
 def pdf_user_instruction(prompt):
-    # The attachment envelope describes inputs; it cannot request a deliverable.
-    text = re.sub(
-        r'【(?:当前轮次用户上传附件|当前会话有效附件清单|当前上下文聚焦文档)】[：:][^\n]*',
-        '', prompt or '')
-    return re.sub(r'^\s*用户指令[：:]', '', text).strip()
+    """Extract trusted user instruction text without transport envelope or attachment previews."""
+    return user_instruction(prompt)
 
 
 def pdf_page_requirement_text(prompt):

@@ -27,7 +27,7 @@ const DEFAULT_MAX_RETRIES = 1;
 /** 硬上限（绝不允许无限重试） */
 const ABSOLUTE_MAX_RETRIES = 3;
 const FAST_INTERNAL_SYNTHESIS_TIMEOUT_MS = 15_000;
-const DEFAULT_SANDBOX_ATTEMPT_TIMEOUT_MS = 30_000;
+const DEFAULT_SANDBOX_ATTEMPT_TIMEOUT_MS = 20_000;
 const GENERATION_SANDBOX_ATTEMPT_TIMEOUT_MS = 90_000;
 const DOCUMENT_GENERATION_ATTEMPT_TIMEOUT_MS = 120_000;
 const LARGE_TOOL_SURFACE_THRESHOLD = 8;
@@ -903,12 +903,26 @@ export class ModelProxyController {
     if (this.hasDocumentOrArtifactGeneration(body)) {
       return DOCUMENT_GENERATION_ATTEMPT_TIMEOUT_MS;
     }
-    // Large capability surfaces and multimodal vision inputs need more prefill/decoding time.
+    // Large capability surfaces, multimodal vision inputs, or deep/long-context prompts need more prefill/decoding time.
     // Small read-only/tool turns keep the short bound so weather/search failures cannot
     // recreate the former 90-second tail.
+    const totalPromptChars = Array.isArray(body?.messages)
+      ? body.messages.reduce(
+          (sum: number, m: any) =>
+            sum + (typeof m?.content === 'string' ? m.content.length : 0),
+          0
+        )
+      : (typeof body?.prompt === 'string' ? body.prompt.length : 0);
+    const hasLargeGenerationBudget = Number(body?.max_tokens) >= 2400;
+    const isDeepContextOrMultiTurn =
+      totalPromptChars > 20_000 ||
+      hasLargeGenerationBudget ||
+      (Array.isArray(body?.messages) && body.messages.length >= 8);
+
     if (
       this.hasMultimodalImageContent(body) ||
       body?.request_context === 'web_search_synthesis' ||
+      isDeepContextOrMultiTurn ||
       (Array.isArray(body?.tools) && body.tools.length >= LARGE_TOOL_SURFACE_THRESHOLD)
     ) {
       return GENERATION_SANDBOX_ATTEMPT_TIMEOUT_MS;
@@ -934,6 +948,7 @@ export class ModelProxyController {
     if (
       this.hasMultimodalImageContent(body) ||
       body?.request_context === 'web_search_synthesis' ||
+      Number(body?.max_tokens) >= 2400 ||
       (Array.isArray(body?.tools) && body.tools.length >= LARGE_TOOL_SURFACE_THRESHOLD)
     ) {
       return 90_000;

@@ -495,5 +495,198 @@ describe('WorkspaceNoteService', () => {
     expect(createdFolderNames).not.toContain(baseName);
     expect(createdFolderNames.some((n) => new RegExp(`^${baseName}_\\d{6}$`).test(n))).toBe(true);
   });
+
+  it('should construct topic boundary prompt and refine multi-turn conversation into consolidated topic note', async () => {
+    let sentPrompt = '';
+    (axios.post as jest.Mock).mockImplementation((url: string, body: any) => {
+      sentPrompt = body?.prompt || body?.message || '';
+      return Promise.resolve({
+        data: {
+          response: JSON.stringify({
+            folderName: '20261116_技术评估_EgoLite跨平台特性分析',
+            title: 'Ego Lite 架构原理与跨平台兼容性报告',
+            topicSummaryScope: '汇总关于 Ego Lite 浏览器架构、对比测评及 Ubuntu 兼容性的多轮探讨',
+            tags: ['EgoLite', 'Ubuntu', '无头浏览器', 'Playwright'],
+            summary: '全面梳理了 Ego Lite 的轻量级设计理念与跨平台支持现状。',
+            refinedContent: '## 1. 架构原理\nEgo Lite 专为 AI Agent 打造...\n\n## 2. 操作系统兼容性\n目前仅支持 macOS 与 Windows。',
+            artifactsDescription: [],
+          }),
+        },
+      });
+    });
+
+    mockPrisma.workspaceNode.findUnique.mockResolvedValue({ id: 'folder-ego' });
+    mockPrisma.workspaceNode.findFirst.mockResolvedValue(null);
+    mockPrisma.workspaceNode.update.mockResolvedValue({});
+
+    await aiHelper.refineFolderAndNoteWithAi({
+      folderNodeId: 'folder-ego',
+      baseFolderId: 'base-saved-dir',
+      currentFolderName: '20261116_技术评估_EgoLite兼容性',
+      noteNodeId: 'note-ego-1',
+      noteStorageKey: 'personal/ws-1/note-ego-1.md',
+      currentNoteFileName: 'test.md',
+      dto: {
+        title: 'Ego Lite 兼容性',
+        content: '根据搜索结果，Ego Lite 暂不支持 Ubuntu...',
+        userQuery: '支持ubuntu系统吗？无头浏览器比如',
+        sessionId: 'chat-session-ego',
+        targetMessageId: 'msg-ego-b2',
+        contextMessages: [
+          { id: 'msg-env-a1', role: 'user', content: '如何配置 Redis 哨兵集群？' },
+          { id: 'msg-env-a2', role: 'assistant', content: '配置 Redis 哨兵需配置 sentinel.conf...' },
+          { id: 'msg-ego-b1', role: 'user', content: 'ego lite是什么，详细介绍' },
+          { id: 'msg-ego-b1-ans', role: 'assistant', content: 'Ego Lite 是专为 AI Agent 优化的轻量级浏览器...' },
+          { id: 'msg-ego-b2', role: 'user', content: '支持ubuntu系统吗？无头浏览器比如' },
+          { id: 'msg-ego-b2-ans', role: 'assistant', content: '根据搜索结果，Ego Lite 暂不支持 Ubuntu...' },
+          { id: 'msg-doc-c1', role: 'user', content: '写一个 Node.js 的 Dockerfile' },
+          { id: 'msg-doc-c1-ans', role: 'assistant', content: 'FROM node:20-alpine...' },
+        ],
+      },
+      userId: 'user-1',
+      workspace: { id: 'ws-1', type: 'personal' },
+      syncedArtifacts: [],
+    });
+
+    // 验证 Prompt 包含了主题边界识别指令与目标轮次标记
+    expect(sentPrompt).toContain('Topic Boundary Detection');
+    expect(sentPrompt).toContain('🎯【用户当前选中的保存目标轮次】');
+    expect(sentPrompt).toContain('支持ubuntu系统吗？无头浏览器比如');
+    expect(sentPrompt).toContain('Full-Topic High-Fidelity Synthesis');
+
+    // 验证写入的物理 Markdown 文件包含主题范畴标注
+    const putFileCalls = mockStorage.putFile.mock.calls;
+    const writtenContent = putFileCalls[putFileCalls.length - 2][1].toString('utf-8');
+    expect(writtenContent).toContain('🎯 **主题范畴**：汇总关于 Ego Lite 浏览器架构、对比测评及 Ubuntu 兼容性的多轮探讨');
+    expect(writtenContent).toContain('Ego Lite 架构原理与跨平台兼容性报告');
+  });
+
+  it('should skip search_result and web link artifacts during workspace sync', async () => {
+    (axios.get as jest.Mock).mockClear();
+    const synced = await artifactSyncHelper.syncReferencedArtifactsToWorkspace(
+      'user-1',
+      { id: 'ws-1', type: 'personal', usedBytes: BigInt(0), quotaBytes: BigInt(10_000_000) },
+      'folder-1',
+      {
+        title: '什么是内心的自洽',
+        content: '什么是内心的自洽',
+        rawResultData: {
+          artifacts: [
+            {
+              type: 'search_result',
+              name: '自洽，是人生最深層的穩定力量',
+              url: 'https://example.com/article-1',
+            },
+            {
+              type: 'url',
+              name: '参考链接',
+              url: 'https://example.com/article-2',
+            },
+          ],
+        },
+      } as any
+    );
+
+    expect(synced).toEqual([]);
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('should call stateless /ai/model/call and preserve >3500-char associated turns without truncation', async () => {
+    let calledUrl = '';
+    let sentPrompt = '';
+    let sentBody: any = null;
+    (axios.post as jest.Mock).mockImplementation((url: string, body: any) => {
+      calledUrl = url;
+      sentBody = body;
+      sentPrompt = body?.prompt || '';
+      return Promise.resolve({
+        data: {
+          result: JSON.stringify({
+            folderName: '20261206_技术对比_Strata与oMLX推理引擎对比',
+            title: 'Strata 与 oMLX 推理引擎深度对比',
+            topicSummaryScope: '汇总 Strata 架构管理特性及与 oMLX 的对比',
+            includedTurnNumbers: [1, 2, 3, 4],
+            tags: ['Strata', 'oMLX', 'MoE', 'MLX'],
+            summary: '全面汇总 Strata 引擎架构、管理机制与 oMLX 差异。',
+            refinedContent: '## Strata 与 oMLX 核心对比\n简化结论摘要。',
+            artifactsDescription: [],
+          }),
+        },
+      });
+    });
+
+    mockPrisma.workspaceNode.findUnique.mockResolvedValue({ id: 'folder-strata' });
+    mockPrisma.workspaceNode.findFirst.mockResolvedValue(null);
+    mockPrisma.workspaceNode.update.mockResolvedValue({});
+
+    const longStrataManagementTail = 'MCP Server 管理与 Strata Manager CLI 参数 --calibrate --kv-streaming';
+    const longStrataDoc = `${'Strata 三端协同架构说明。'.repeat(240)}\n\n### 管理与配置\n${longStrataManagementTail}`;
+    expect(longStrataDoc.length).toBeGreaterThan(3600);
+
+    const targetDoc = `${'Strata 与 oMLX 平台与功能对比分析。'.repeat(180)}\n\n### 选型总结\n两者互补。`;
+    expect(targetDoc.length).toBeGreaterThan(3600);
+
+    await aiHelper.refineFolderAndNoteWithAi({
+      folderNodeId: 'folder-strata',
+      baseFolderId: 'base-saved-dir',
+      currentFolderName: '20261206_技术调研_和omlx比较一下',
+      noteNodeId: 'note-strata-1',
+      noteStorageKey: 'personal/ws-1/note-strata-1.md',
+      currentNoteFileName: 'test.md',
+      dto: {
+        title: '和omlx比较一下',
+        content: targetDoc,
+        userQuery: '和omlx比较一下',
+        sessionId: 'chat-session-strata',
+        targetMessageId: 'msg-4',
+        contextMessages: [
+          { id: 'msg-1', role: 'user', content: 'Niko1221/Strata 详细查看和说明这个是什么' },
+          { id: 'msg-2', role: 'assistant', content: longStrataDoc },
+          { id: 'msg-3', role: 'user', content: '和omlx比较一下' },
+          { id: 'msg-4', role: 'assistant', content: targetDoc },
+        ],
+      },
+      userId: 'user-1',
+      workspace: { id: 'ws-1', type: 'personal' },
+      syncedArtifacts: [],
+    });
+
+    expect(calledUrl).toContain('/ai/model/call');
+    expect(calledUrl).not.toContain('/ai/chat');
+    expect(sentBody.thinking).toBe(false);
+    expect(sentBody.responseFormat).toBe('json_object');
+    // 确认不再在 3400 字处截断，后半段管理配置内容完整传入模型
+    expect(sentPrompt).toContain(longStrataManagementTail);
+    expect(sentPrompt).toContain('两者互补');
+    expect(sentPrompt).not.toContain('...(内容较长，略)...');
+
+    // 当模型输出过度压缩时，自动保真补全前序关联轮次的技术与管理明细
+    const putFileCalls = mockStorage.putFile.mock.calls;
+    const writtenContent = putFileCalls[putFileCalls.length - 2][1].toString('utf-8');
+    expect(writtenContent).toContain('## 📑 同主题关联对话完整明细（自动保真补全）');
+    expect(writtenContent).toContain(longStrataManagementTail);
+  });
+
+  it('should skip emoji-prefixed generic headings when resolving initial note title', async () => {
+    mockPrisma.workspace.findFirst.mockResolvedValue({
+      id: 'ws-personal-1',
+      name: '我的空间',
+      type: 'personal',
+      ownerUserId: 'user-1',
+      quotaBytes: BigInt(1000000),
+      usedBytes: BigInt(100),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    mockPrisma.workspaceNode.findFirst.mockResolvedValue(null);
+
+    const result = await service.saveTextNote('user-1', {
+      title: '和omlx比较一下',
+      content: '## 📊 核心定位对比\n\n详细对比内容...',
+      userQuery: '和omlx比较一下',
+    });
+
+    expect(result.name).toBe('和omlx比较一下.md');
+  });
 });
 

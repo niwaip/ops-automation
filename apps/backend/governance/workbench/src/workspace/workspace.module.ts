@@ -7,16 +7,19 @@ import { WorkspaceContentIndexerService } from './workspace-content-indexer.serv
 import { WorkspaceDigestService } from './workspace-digest.service';
 import { WorkspaceNoteService } from './workspace-note.service';
 import { WorkspaceProcessArchiveService } from './workspace-process-archive.service';
+import { WorkspaceSearchService } from './workspace-search.service';
 import { WorkspaceArtifactSyncHelper } from './workspace-artifact-sync.helper';
 import { WorkspaceNoteAiHelper } from './workspace-note-ai.helper';
 import { WorkspaceTempCleanerService } from './workspace-temp-cleaner.service';
 import { PersonalKnowledgeController } from './personal-knowledge.controller';
 import { PersonalKnowledgeService } from './personal-knowledge.service';
+import { WorkspaceKnowledgeGraphService } from './workspace-knowledge-graph.service';
 
 @Module({
   controllers: [WorkspaceController, PersonalKnowledgeController],
   providers: [
     PersonalKnowledgeService,
+    WorkspaceKnowledgeGraphService,
     WorkspaceService,
     WorkspaceTempCleanerService,
     WorkspaceNoteService,
@@ -24,6 +27,7 @@ import { PersonalKnowledgeService } from './personal-knowledge.service';
     WorkspaceNoteAiHelper,
     WorkspaceProcessArchiveService,
     WorkspaceContentIndexerService,
+    WorkspaceSearchService,
     WorkspaceDigestService,
     LocalDiskStorageService,
     {
@@ -39,7 +43,9 @@ import { PersonalKnowledgeService } from './personal-knowledge.service';
     WorkspaceNoteAiHelper,
     WorkspaceProcessArchiveService,
     WorkspaceContentIndexerService,
+    WorkspaceSearchService,
     WorkspaceDigestService,
+    WorkspaceKnowledgeGraphService,
     STORAGE_DRIVER,
   ],
 })

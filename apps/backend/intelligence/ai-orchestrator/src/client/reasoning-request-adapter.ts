@@ -48,8 +48,22 @@ export function applyReasoningRequestAdapter(
       payload.reasoning_effort = effort;
       return;
     case 'openai':
-    case 'generic':
       payload.reasoning_effort = effort;
+      return;
+    case 'generic': {
+      payload.reasoning_effort = effort;
+      const normModel = (context.model || '').toLowerCase();
+      if (normModel.includes('qwen')) {
+        payload.enable_thinking = true;
+        payload.chat_template_kwargs = {
+          ...((payload.chat_template_kwargs as Record<string, unknown> | undefined) || {}),
+          enable_thinking: true,
+        };
+      } else if (normModel.includes('deepseek') || (context.provider || '').toLowerCase() === 'bai') {
+        payload.enable_thinking = true;
+      }
+      return;
+    }
   }
 }
 

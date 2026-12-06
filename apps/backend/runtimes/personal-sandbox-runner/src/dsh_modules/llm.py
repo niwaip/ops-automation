@@ -490,8 +490,13 @@ def call_model_proxy(
 
     if not has_tool_calls and not effective_stream_deltas and stream_deltas is None and res_text:
         # 无工具调用且此前因 tools 处于缓冲模式：
-        # 若未发生未执行脚本泄漏，则视为向用户直接回复的最终文本，输出打字机流
-        if not detect_unexecuted_script_leak(res_text):
+        # 若未发生未执行脚本泄漏或伪工具轨迹，则视为向用户直接回复的最终文本，输出打字机流
+        from .action_protocol import detect_fake_tool_transcript, is_internal_plan_output
+        if (
+            not detect_unexecuted_script_leak(res_text)
+            and not detect_fake_tool_transcript(res_text)
+            and not is_internal_plan_output(res_text)
+        ):
             clean_res = re.sub(r'<\|(?:mask_start|mask_end|im_start|im_end|fim_prefix|fim_suffix|fim_middle|extra_\d+)\|?>', '', res_text)
             sys.stdout.write(f"<<<DSH_DELTA:{json.dumps(clean_res, ensure_ascii=False)}>>>\n")
             sys.stdout.flush()

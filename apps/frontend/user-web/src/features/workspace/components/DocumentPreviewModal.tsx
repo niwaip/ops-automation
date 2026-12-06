@@ -6,6 +6,7 @@ import {
   FileExcelOutlined,
   FileOutlined,
   FilePdfOutlined,
+  FilePptOutlined,
   FileTextOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
@@ -23,7 +24,7 @@ import {
   Tooltip,
   message as antdMessage,
 } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -31,7 +32,12 @@ import {
   type FilePreviewResponse,
   type WorkspaceNode,
 } from '../../../api/workspace';
+import { extractFileExtension, resolveFileTypeLabel } from '../utils/workspaceFormatters';
 import styles from './DocumentPreviewModal.module.css';
+
+const PptxPreviewViewer = lazy(() =>
+  import('./PptxPreviewViewer').then((m) => ({ default: m.PptxPreviewViewer }))
+);
 
 interface DocumentPreviewModalProps {
   open: boolean;
@@ -44,9 +50,15 @@ interface DocumentPreviewModalProps {
 
 function getFileType(node: WorkspaceNode | null) {
   if (!node) return { type: 'unknown', ext: '' };
-  const ext = (node.name.split('.').pop() || '').toLowerCase();
+  const ext = extractFileExtension(node.name);
   if (['md', 'markdown'].includes(ext)) return { type: 'markdown', ext };
   if (ext === 'pdf' || node.mimeType === 'application/pdf') return { type: 'pdf', ext };
+  if (
+    ext === 'pptx' ||
+    node.mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  ) {
+    return { type: 'pptx', ext };
+  }
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp'].includes(ext)) return { type: 'image', ext };
   if (['csv', 'tsv'].includes(ext)) return { type: 'csv', ext };
   if (['json'].includes(ext)) return { type: 'json', ext };
@@ -60,6 +72,7 @@ function getFileType(node: WorkspaceNode | null) {
 function getFileIcon(type: string) {
   if (type === 'markdown' || type === 'text') return <FileTextOutlined style={{ color: '#1677ff' }} />;
   if (type === 'pdf') return <FilePdfOutlined style={{ color: '#ff4d4f' }} />;
+  if (type === 'pptx') return <FilePptOutlined style={{ color: '#f97316' }} />;
   if (type === 'image') return <PictureOutlined style={{ color: '#13c2c2' }} />;
   if (type === 'csv') return <FileExcelOutlined style={{ color: '#52c41a' }} />;
   if (type === 'html') return <DesktopOutlined style={{ color: '#fa8c16' }} />;
@@ -78,6 +91,8 @@ export function DocumentPreviewModal({
   const [viewMode, setViewMode] = useState<string>('rendered');
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [isBlobLoading, setIsBlobLoading] = useState(false);
+  const [pptxBuffer, setPptxBuffer] = useState<ArrayBuffer | null>(null);
+  const [pptxError, setPptxError] = useState<string | null>(null);
 
   const { type: fileType, ext } = useMemo(() => getFileType(node), [node]);
 
@@ -88,12 +103,16 @@ export function DocumentPreviewModal({
         URL.revokeObjectURL(blobUrl);
         setBlobUrl(null);
       }
+      setPptxBuffer(null);
+      setPptxError(null);
       return;
     }
     if (fileType === 'markdown' || fileType === 'html') {
       setViewMode('rendered');
     } else if (fileType === 'pdf') {
       setViewMode('native');
+    } else if (fileType === 'pptx') {
+      setViewMode('slides');
     } else if (fileType === 'csv') {
       setViewMode('table');
     } else {
@@ -101,7 +120,7 @@ export function DocumentPreviewModal({
     }
   }, [open, fileType]);
 
-  // PDF 或图片时加载原生 Blob URL
+  // PDF、图片或 PPTX 时加载原生二进制内容
   useEffect(() => {
     if (!open || !node) return;
     if (fileType === 'pdf' || fileType === 'image') {
@@ -126,7 +145,35 @@ export function DocumentPreviewModal({
         isMounted = false;
       };
     }
-  }, [open, node, fileType]);
+
+    if (fileType === 'pptx' && viewMode === 'slides') {
+      if (pptxBuffer) return;
+      let isMounted = true;
+      setPptxError(null);
+      setIsBlobLoading(true);
+      workspaceApi
+        .getFileBlob(node.workspaceId, node.id)
+        .then((blob) => blob.arrayBuffer())
+        .then((buffer) => {
+          if (isMounted) {
+            setPptxBuffer(buffer);
+          }
+        })
+        .catch((err: unknown) => {
+          console.warn('Failed to load PPTX for preview:', err);
+          if (isMounted) {
+            setPptxError(err instanceof Error ? err.message : 'PPTX 文件下载失败');
+          }
+        })
+        .finally(() => {
+          if (isMounted) setIsBlobLoading(false);
+        });
+
+      return () => {
+        isMounted = false;
+      };
+    }
+  }, [open, node, fileType, viewMode]);
 
   // 复制当前文本
   const handleCopy = () => {
@@ -187,18 +234,20 @@ export function DocumentPreviewModal({
             <span style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
               {node?.name}
             </span>
-            <Tag color={fileType === 'markdown' ? 'blue' : fileType === 'pdf' ? 'red' : fileType === 'html' ? 'orange' : 'cyan'}>
+            <Tag color={fileType === 'markdown' ? 'blue' : fileType === 'pdf' ? 'red' : fileType === 'pptx' || fileType === 'html' ? 'orange' : 'cyan'}>
               {fileType === 'markdown'
                 ? 'Markdown'
                 : fileType === 'pdf'
                 ? 'PDF 文档'
+                : fileType === 'pptx'
+                ? 'PPTX 幻灯片'
                 : fileType === 'csv'
                 ? 'CSV 表格'
                 : fileType === 'html'
                 ? 'HTML 交互应用'
                 : fileType === 'image'
                 ? '图像'
-                : (ext || '文本').toUpperCase()}
+                : resolveFileTypeLabel(node?.name || '', node?.mimeType)}
             </Tag>
           </div>
 
@@ -233,6 +282,17 @@ export function DocumentPreviewModal({
                 onChange={(val) => setViewMode(val as string)}
                 options={[
                   { label: 'PDF 原生视图', value: 'native' },
+                  { label: '提取文本', value: 'text' },
+                ]}
+              />
+            )}
+            {fileType === 'pptx' && (
+              <Segmented
+                size="small"
+                value={viewMode}
+                onChange={(val) => setViewMode(val as string)}
+                options={[
+                  { label: '幻灯片视图', value: 'slides' },
                   { label: '提取文本', value: 'text' },
                 ]}
               />
@@ -322,6 +382,29 @@ export function DocumentPreviewModal({
 
             {/* 2. PDF 提取纯文本视图 */}
             {fileType === 'pdf' && viewMode === 'text' && (
+              <div className={styles['preview-raw']}>
+                {rawText || '暂未提取到文本内容'}
+              </div>
+            )}
+
+            {/* 2.5 PPTX 幻灯片视图与提取文本视图 */}
+            {fileType === 'pptx' && viewMode === 'slides' && (
+              <Suspense
+                fallback={
+                  <div style={{ padding: '60px 0', textAlign: 'center' }}>
+                    <Spin tip="正在加载 PPTX 渲染组件..." />
+                  </div>
+                }
+              >
+                <PptxPreviewViewer
+                  buffer={pptxBuffer}
+                  loading={isBlobLoading}
+                  error={pptxError}
+                  isFullscreen={isFullscreen}
+                />
+              </Suspense>
+            )}
+            {fileType === 'pptx' && viewMode === 'text' && (
               <div className={styles['preview-raw']}>
                 {rawText || '暂未提取到文本内容'}
               </div>
@@ -462,7 +545,7 @@ export function DocumentPreviewModal({
             )}
 
             {/* 10. 通用代码与纯文本 */}
-            {!['markdown', 'pdf', 'image', 'csv', 'html'].includes(fileType) && (
+            {!['markdown', 'pdf', 'pptx', 'image', 'csv', 'html'].includes(fileType) && (
               <div className={styles['preview-raw']}>
                 {rawText || '暂无内容'}
               </div>

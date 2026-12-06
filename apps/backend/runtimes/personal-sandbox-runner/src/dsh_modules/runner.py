@@ -198,6 +198,8 @@ def cmd_run(args):
         os.environ['DSH_SESSION_ID'] = str(session_id)
     else:
         os.environ.pop('DSH_SESSION_ID', None)
+    is_knowledge_enabled = bool(getattr(args, "knowledge", False))
+    os.environ["DSH_KNOWLEDGE_ENABLED"] = "1" if is_knowledge_enabled else "0"
     history_file, existing_history = load_session_history(session_id)
 
     telemetry = TelemetryStats()
@@ -295,6 +297,12 @@ def cmd_run(args):
                                  model=getattr(args, 'model', None) or os.environ.get('DSH_MODEL'), policy=policy,
                                  present=True, telemetry=telemetry):
         return
+    from .skill_slash_dispatch import try_run_skill_slash_dispatch
+    if try_run_skill_slash_dispatch(skill_res, session_files, prompt, history_file,
+                                    existing_history, overall_start_time, task_deadline,
+                                    model=getattr(args, 'model', None) or os.environ.get('DSH_MODEL'),
+                                    policy=policy, telemetry=telemetry, workspace=WORKSPACE_DIR):
+        return
     from .xlsx_translation_turn import try_run_xlsx_translation
     from .config import SKILL_DIR
     if try_run_xlsx_translation(skill_res, session_files, prompt, history_file,
@@ -305,6 +313,7 @@ def cmd_run(args):
     is_weather_intent = is_weather_inquiry(prompt, skill_res) and not template_pdf
     retrieval = retrieve_context(prompt, skill_res, existing_history=existing_history,
         session_files=session_files, web_available=bool(args.web_search),
+        knowledge_available=is_knowledge_enabled,
         weather_intent=is_weather_intent, deadline=task_deadline, telemetry=telemetry)
     knowledge_context, search_context, search_prompt = retrieval.personal, retrieval.web, retrieval.query
     has_web_search_permission = retrieval.plan.web_allowed
@@ -441,15 +450,20 @@ def cmd_run(args):
                         )
                     )
 
+    from .skill_tool_policy import resolve_skill_policy
+    _active_skill_policy = resolve_skill_policy(skill_res.skill_id) if skill_res and skill_res.skill_id else {}
     file_context += reading_guidance(
         prompt, session_files, attachment_probe.get('profiles', []),
         complete_files=complete_attachment_files,
+        pdf_vision_policy=_active_skill_policy.get("pdf_vision_policy", ""),
+        cli_script=_active_skill_policy.get("cli_script", ""),
     )
     active_tools = select_active_tools(
         prompt, skill_res, is_search_intent, has_web_search_permission,
         session_files=session_files,
         attachment_profiles=attachment_probe.get('profiles', []),
         complete_files=complete_attachment_files,
+        existing_history=existing_history,
     )
     if not retrieval.plan.personal_allowed:
         blocked = {'scan_knowledge'}
@@ -497,11 +511,17 @@ def cmd_run(args):
         KNOWLEDGE_DIR,
         model_name=model_name,
         model_display_name=model_display_name,
-        skill_context=ContextBudget.clip_skill(skill_res.skill_context, max_chars=policy.max_skill_chars)
+        skill_context=ContextBudget.clip_skill(skill_res.skill_context, max_chars=policy.max_skill_chars),
+        include_skills_catalog=any(
+            t.get("function", {}).get("name") == "read_skill" for t in active_tools
+        ),
     )
     messages = [{"role": "system", "content": system_prompt}]
     from .skill_admission import execution_contract_context
-    admission_context = execution_contract_context(skill_res.admission)
+    admission_context = execution_contract_context(
+        skill_res.admission,
+        has_method_context=bool(skill_res.skill_context),
+    )
     if admission_context:
         messages.append({'role': 'system', 'content': admission_context})
 
@@ -538,7 +558,8 @@ def cmd_run(args):
         max_skill_chars=policy.max_skill_chars,
         timestamp_str=get_current_timestamp_str(policy.timezone),
         available_tool_names=[t['function']['name'] for t in active_tools],
-        deliverables=skill_res.deliverables
+        deliverables=skill_res.deliverables,
+        requires_execution=bool(skill_res.requires_execution),
     )
     user_message_content: Any = (
         [{"type": "text", "text": user_turn_text}, *multimodal_image_parts]
@@ -668,6 +689,8 @@ def cmd_run(args):
             delivery_session_id=session_id,
             mcp_readonly_skill_id=(skill_res.skill_id if getattr(skill_res, 'mcp_read_only', False)
                                   and not skill_res.is_generate_intent else None),
+            active_skill_id=skill_res.skill_id,
+            attachment_profiles=attachment_probe.get('profiles', []),
             user_declarations={
                 'unit_confirmation': (skill_res.admission or {}).get('unit_confirmation'),
                 'user_statements': [prompt.split('用户指令：')[-1], *[
@@ -751,15 +774,19 @@ def cmd_run(args):
                 prompt=prompt,
                 is_inspect_intent=bool(skill_res and skill_res.is_inspect_intent),
                 is_generate_intent=bool(skill_res and skill_res.is_generate_intent),
+                output_mode=output_mode,
             )
 
         # Shell and legacy exporters must pass the same PDF publication gate.
         from .pdf_external_delivery import enforce_external_pdf_delivery
         from .config import SKILL_DIR
+        admission = (getattr(skill_res, "admission", None) or {}) if skill_res else {}
         if enforce_external_pdf_delivery(loop_res, WORKSPACE_DIR, SKILL_DIR,
                 overall_start_time, prompt, task_deadline, session_files,
                 is_inspect_intent=bool(skill_res and skill_res.is_inspect_intent),
-                is_generate_intent=bool(skill_res and skill_res.is_generate_intent)):
+                is_generate_intent=bool(skill_res and skill_res.is_generate_intent),
+                output_mode=admission.get("output_mode"),
+                expected_deliverables=skill_res.deliverables if skill_res else None):
             final_text, exported_html_files, detected_deliverables = loop_res.final_text, [], []
 
         # 追加结构化资料与引用来源页脚（本地知识库与网络检索）

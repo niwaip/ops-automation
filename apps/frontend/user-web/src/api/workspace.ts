@@ -85,6 +85,13 @@ export interface RegenerateDigestRequest {
   extractMode?: 'clean_summary' | 'extract_data' | 'custom';
 }
 
+export interface ContextMessageItem {
+  id?: string;
+  role: string;
+  content: string;
+  timestamp?: string;
+}
+
 export interface SaveTextNoteDto {
   title: string;
   content: string;
@@ -99,6 +106,8 @@ export interface SaveTextNoteDto {
   rawResultData?: any;
   folderPath?: string;
   workspaceId?: string;
+  targetMessageId?: string;
+  contextMessages?: ContextMessageItem[];
 }
 
 export const workspaceApi = {
@@ -198,24 +207,51 @@ export const workspaceApi = {
     document.body.removeChild(a);
   },
 
-  searchFiles: async (query?: string): Promise<WorkspaceNode[]> => {
-    const params = query ? `?q=${encodeURIComponent(query)}` : '';
-    return await apiClient.get(`/workspaces/search${params}`);
+  searchFiles: async (
+    query?: string,
+    options?: {
+      workspaceId?: string;
+      workspaceType?: 'personal' | 'department' | 'company' | 'process';
+      signal?: AbortSignal;
+    }
+  ): Promise<WorkspaceNode[]> => {
+    const searchParams = new URLSearchParams();
+    if (query) searchParams.set('q', query);
+    if (options?.workspaceId) searchParams.set('workspaceId', options.workspaceId);
+    if (options?.workspaceType) searchParams.set('workspaceType', options.workspaceType);
+    const qs = searchParams.toString();
+    return await apiClient.get(`/workspaces/search${qs ? `?${qs}` : ''}`, {
+      signal: options?.signal,
+    });
   },
 
   searchContent: async (
     query: string,
     workspaceId?: string,
-    folderId?: string | null
+    folderId?: string | null,
+    options?: {
+      workspaceType?: 'personal' | 'department' | 'company' | 'process';
+      includePreview?: boolean;
+      signal?: AbortSignal;
+    }
   ): Promise<ContentSearchResult[]> => {
-    let url = `/workspaces/search-content?q=${encodeURIComponent(query)}`;
+    const searchParams = new URLSearchParams();
+    searchParams.set('q', query);
     if (workspaceId) {
-      url += `&workspaceId=${encodeURIComponent(workspaceId)}`;
+      searchParams.set('workspaceId', workspaceId);
     }
     if (folderId) {
-      url += `&folderId=${encodeURIComponent(folderId)}`;
+      searchParams.set('folderId', folderId);
     }
-    return await apiClient.get(url);
+    if (options?.workspaceType) {
+      searchParams.set('workspaceType', options.workspaceType);
+    }
+    if (options?.includePreview === false) {
+      searchParams.set('includePreview', 'false');
+    }
+    return await apiClient.get(`/workspaces/search-content?${searchParams.toString()}`, {
+      signal: options?.signal,
+    });
   },
 
   previewFileContent: async (workspaceId: string, nodeId: string): Promise<FilePreviewResponse> => {
@@ -250,4 +286,69 @@ export const workspaceApi = {
   }> => {
     return await apiClient.post(`/workspaces/${workspaceId}/temp-cleanup`, options || {});
   },
+
+  getKnowledgeGraph: async (
+    workspaceId: string,
+    params?: { parentId?: string | null; maxFiles?: number; maxTags?: number }
+  ): Promise<WorkspaceKnowledgeGraphResponse> => {
+    const query = new URLSearchParams();
+    if (params?.parentId) query.set('parentId', params.parentId);
+    if (params?.maxFiles) query.set('maxFiles', String(params.maxFiles));
+    if (params?.maxTags) query.set('maxTags', String(params.maxTags));
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return await apiClient.get(`/workspaces/${workspaceId}/knowledge-graph${qs}`);
+  },
 };
+
+export interface KnowledgeGraphFileNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  folderName: string;
+  folderPath: string;
+  fileSize: string;
+  mimeType: string | null;
+  storagePath?: string | null;
+  updatedAt: string;
+  summary: string | null;
+  tags: string[];
+  hasDigest: boolean;
+  cleanedByAi: boolean;
+}
+
+export interface KnowledgeGraphFolderNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  folderPath: string;
+  fileCount: number;
+}
+
+export interface KnowledgeGraphTagNode {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+}
+
+export interface WorkspaceKnowledgeGraphResponse {
+  workspaceId: string;
+  workspaceType?: WorkspaceSummary['type'];
+  rootFolderId: string | null;
+  files: KnowledgeGraphFileNode[];
+  folders?: KnowledgeGraphFolderNode[];
+  tags: KnowledgeGraphTagNode[];
+  edges: KnowledgeGraphEdge[];
+  stats: {
+    totalFiles: number;
+    renderedFiles: number;
+    untaggedFiles: number;
+    totalTags: number;
+    renderedTags: number;
+    truncated: boolean;
+  };
+}

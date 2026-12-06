@@ -11,7 +11,9 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  ShareAltOutlined,
   TeamOutlined,
+  UnorderedListOutlined,
   UploadOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -23,6 +25,7 @@ import {
   Modal,
   Popconfirm,
   Progress,
+  Segmented,
   Select,
   Table,
   Tag,
@@ -31,7 +34,7 @@ import {
   message as antdMessage,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery } from 'react-query';
+import { useQuery, useQueryClient } from 'react-query';
 import { useStore } from 'zustand';
 import {
   workspaceApi,
@@ -46,6 +49,7 @@ import { authStore } from '../../../adapters/auth/authStore';
 import { FileDigestDrawer } from '../components/FileDigestDrawer';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { ResizableHeaderCell } from '../components/ResizableHeaderCell';
+import { WorkspaceKnowledgeGraphView } from '../components/knowledge-graph/WorkspaceKnowledgeGraphView';
 import { useWorkspaceUrlFilePreview } from '../hooks/useWorkspaceUrlFilePreview';
 import { useWorkspaceColumnWidths } from '../hooks/useWorkspaceColumnWidths';
 import {
@@ -57,7 +61,9 @@ import {
 import styles from './WorkspacePage.module.css';
 
 export function WorkspacePage() {
+  const queryClient = useQueryClient();
   const currentUser = useStore(authStore, (s) => s.user);
+  const [viewMode, setViewMode] = useState<'list' | 'graph'>('list');
   const isAdmin = useMemo(() => {
     const roles = (currentUser as any)?.roles || [];
     return roles.includes('admin') || (currentUser as any)?.role === 'admin';
@@ -751,6 +757,16 @@ export function WorkspacePage() {
               </>
             )}
 
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(val) => setViewMode(val as 'list' | 'graph')}
+              options={[
+                { value: 'list', label: '列表', icon: <UnorderedListOutlined /> },
+                { value: 'graph', label: '关系图', icon: <ShareAltOutlined /> },
+              ]}
+            />
+
             <Tooltip title="刷新列表">
               <Button
                 className={styles['btn-reload-action']}
@@ -758,6 +774,7 @@ export function WorkspacePage() {
                 onClick={() => {
                   void refetchNodes();
                   void refetchWorkspaces();
+                  void queryClient.invalidateQueries('workspace-knowledge-graph');
                 }}
               />
             </Tooltip>
@@ -771,13 +788,23 @@ export function WorkspacePage() {
           </div>
         )}
 
-        {/* 内容表格区 */}
+        {/* 内容区（列表 / 知识关系图） */}
         <div
           className={`${styles['workspace-content-body']}${isDragOver ? ` ${styles['is-drag-over']}` : ''}`}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
+          {viewMode === 'graph' && currentWorkspace?.id ? (
+            <WorkspaceKnowledgeGraphView
+              workspaceId={currentWorkspace.id}
+              workspaceType={currentWorkspace.type}
+              currentFolderId={currentFolderId}
+              isReadOnly={isReadOnly}
+              onPreviewFile={(file) => void handlePreviewNode(file)}
+              onDownloadFile={(node) => void handleDownloadNode(node)}
+            />
+          ) : (
           <Table<WorkspaceNode>
             className={styles['workspace-table']}
             components={{
@@ -829,6 +856,7 @@ export function WorkspacePage() {
               ),
             }}
           />
+          )}
         </div>
 
         {/* 底部状态栏 */}

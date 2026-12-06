@@ -36,6 +36,15 @@ class ContractValidationResult:
 
 
 MONTH_PATTERN = r'(?<!\d)(?<![至到~–—-])(?:1[0-2]|[1-9])\s*月(?:度|份)?(?![至到~–—-])'
+ISO_MONTH_PATTERN = r'(?<!\d)(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])(?!\d)'
+DATE_OR_PERIOD_TOKEN_RE = re.compile(
+    r'(?<!\d)(?:'
+    r'(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])(?:[-/.](?:0?[1-9]|[12]\d|3[01]))?'
+    r'|(?:19|20)?\d{2}[-/][HhQq][1-4]'
+    r'|\d{2}/(?:1[0-2]|[1-9])(?=打切|年|月)'
+    r')(?!\d)'
+)
+UNIT_GROUP_PATTERN = r'%|万元|千元|亿元|元|件|个|笔|台|辆|吨|套|[kKmM]'
 
 
 def _extract_metric_value_from_reply(
@@ -74,7 +83,11 @@ def _extract_metric_value_from_reply(
             pattern_terms.append(summary_pat)
     combined_pat = "|".join(pattern_terms)
 
-    requires_month = bool(contract and contract.dimension == "month")
+    requires_month = bool(
+        contract
+        and contract.dimension == "month"
+        and (contract.operation in ("argmax", "argmin") or contract.comparison == "variance")
+    )
     is_variance_task = bool(contract and contract.comparison == "variance")
 
     # Split into sentences or lines
@@ -88,8 +101,8 @@ def _extract_metric_value_from_reply(
         if not re.search(combined_pat, seg, re.IGNORECASE):
             continue
 
-        # 检查是否包含具体月份
-        has_month = bool(re.search(MONTH_PATTERN, seg))
+        # 检查是否包含具体月份（兼容中文月份与 ISO 年月 2024-01）
+        has_month = bool(re.search(MONTH_PATTERN, seg) or re.search(ISO_MONTH_PATTERN, seg))
         if requires_month and not has_month:
             # 该句提及指标但未关联具体月份，不能作为月度极值分析结论
             continue
@@ -104,15 +117,18 @@ def _extract_metric_value_from_reply(
         if re.match(r'^\s*#{1,6}\s+', seg) and not re.search(r'[=＝:：为达是共计]|(?:达到|合计|总计|分别为|增长|下降|提升|增加)', clean_seg):
             continue
 
+        # 剥离 ISO 日期/期间编码 (如 2024-01, 24-H1, 24/2打切)，避免把 "-01" 误抽取为数值
+        val_seg = DATE_OR_PERIOD_TOKEN_RE.sub(' ', clean_seg)
+
         # 提取候选数值 (支持前缀货币符号 ¥ / $ / ￥ 等)
-        num_matches = list(re.finditer(r'([¥￥$€]\s*)?([+-]?[\d,]+(?:\.\d+)?)\s*(%|万元|千元|亿元|元|件|个|笔|[kKmM])?', clean_seg))
+        num_matches = list(re.finditer(rf'([¥￥$€]\s*)?([+-]?[\d,]+(?:\.\d+)?)\s*({UNIT_GROUP_PATTERN})?', val_seg))
         valid_candidates = []
 
         for nm in num_matches:
             curr_prefix = nm.group(1) or ""
             raw_num = nm.group(2).replace(",", "")
             unit = nm.group(3) or ("元" if curr_prefix.strip() in ("¥", "￥") else "")
-            after_context = clean_seg[nm.end():nm.end() + 15]
+            after_context = val_seg[nm.end():nm.end() + 15]
 
             # 排除紧跟“月”或“年”的日期数字 (如 12月, 2026年)
             if re.match(r'^\s*[年月]', after_context):
@@ -160,7 +176,7 @@ def _extract_metric_value_from_reply(
                     break
             return True, best_val, False
 
-    # 额外支持：解析 Markdown 表格中与指标列对应的单元格数值
+    # 额外支持：解析 Markdown 表格中与指标列/行对应的单元格数值
     table_lines = [line.strip() for line in reply_text.splitlines() if line.strip().startswith("|") and line.strip().endswith("|")]
     if table_lines:
         target_col_indices: List[int] = []
@@ -169,21 +185,43 @@ def _extract_metric_value_from_reply(
             # 检查是否为表头分隔行 (e.g. | :--- | :---: |)
             if all(re.match(r'^:?-+:?$', c) for c in cols if c):
                 continue
+            row_has_month = bool(re.search(MONTH_PATTERN, line) or re.search(ISO_MONTH_PATTERN, line))
+            # 行式键值表支持：首列匹配指标名且后续列含有效数值 (e.g. | **销售总量（H1）** | **18,904 台** |)
+            if cols and re.search(combined_pat, cols[0], re.IGNORECASE) and (not requires_month or row_has_month):
+                for cell_val in cols[1:]:
+                    cleaned_cell = DATE_OR_PERIOD_TOKEN_RE.sub(' ', cell_val)
+                    num_m = re.search(rf'([¥￥$€]\s*)?([+-]?[\d,]+(?:\.\d+)?)\s*({UNIT_GROUP_PATTERN})?', cleaned_cell)
+                    if num_m:
+                        curr_p = num_m.group(1) or ""
+                        raw_n = num_m.group(2).replace(",", "")
+                        unit_s = num_m.group(3) or ("元" if curr_p.strip() in ("¥", "￥") else "")
+                        if metric.expected_type == "number" and unit_s == "%":
+                            continue
+                        if re.match(r'^(?:19|20)\d{2}$', raw_n) and not unit_s and not curr_p:
+                            continue
+                        try:
+                            float(raw_n)
+                            val_str = f"{raw_n}{unit_s}" if unit_s else raw_n
+                            return True, val_str, False
+                        except ValueError:
+                            pass
             # 检查是否为包含目标指标的表头行
             matching_indices = [idx for idx, c in enumerate(cols) if re.search(combined_pat, c, re.IGNORECASE)]
             if matching_indices:
                 target_col_indices = matching_indices
                 continue
             # 若已有匹配的表头列，提取对应单元格中的数值
-            if target_col_indices:
+            if target_col_indices and (not requires_month or row_has_month):
                 for col_idx in target_col_indices:
                     if col_idx < len(cols):
-                        cell_val = cols[col_idx]
-                        num_m = re.search(r'([¥￥$€]\s*)?([+-]?[\d,]+(?:\.\d+)?)\s*(%|万元|千元|亿元|元|件|个|笔)?', cell_val)
+                        cell_val = DATE_OR_PERIOD_TOKEN_RE.sub(' ', cols[col_idx])
+                        num_m = re.search(rf'([¥￥$€]\s*)?([+-]?[\d,]+(?:\.\d+)?)\s*({UNIT_GROUP_PATTERN})?', cell_val)
                         if num_m:
                             curr_p = num_m.group(1) or ""
                             raw_n = num_m.group(2).replace(",", "")
                             unit_s = num_m.group(3) or ("元" if curr_p.strip() in ("¥", "￥") else "")
+                            if metric.expected_type == "number" and unit_s == "%":
+                                continue
                             try:
                                 float(raw_n)
                                 val_str = f"{raw_n}{unit_s}" if unit_s else raw_n
@@ -383,8 +421,14 @@ def validate_reply_against_contract(
                                     sat, val_str, is_year = True, m_val, False
                                     break
 
-            if not sat and execution_evidence:
+            reply_declares_missing = bool(re.search(
+                r'数据缺失|无法直接给出|无法直接回答|未包含.{0,24}(?:具体数值|明细|数据)|没有提取到|缺少.{0,16}(?:月度|汇总|明细|生产|销售)',
+                reply_text or "",
+            ))
+            if not sat and execution_evidence and not reply_declares_missing:
                 for ev in execution_evidence:
+                    prov = getattr(ev, "provenance", None) or {}
+                    tool_name = str(prov.get("tool") or "").lower()
                     out_txt = (
                         getattr(ev, "output", "")
                         or getattr(ev, "data", "")
@@ -392,8 +436,14 @@ def validate_reply_against_contract(
                         or getattr(ev, "facts", "")
                         or ""
                     )
+                    txt_str = str(out_txt)
+                    # Never treat skill docs (SKILL.md / README.md) or triage metadata as computed metric evidence
+                    if tool_name == "read_file" and ("SKILL.md" in txt_str[:120] or "README.md" in txt_str[:120]):
+                        continue
+                    if '"next_action"' in txt_str and '"probe_text_preview"' in txt_str:
+                        continue
                     if out_txt:
-                        ev_sat, ev_val, ev_is_year = _extract_metric_value_from_reply(metric, str(out_txt), contract=contract)
+                        ev_sat, ev_val, ev_is_year = _extract_metric_value_from_reply(metric, txt_str, contract=contract)
                         if ev_sat and ev_val:
                             sat, val_str, is_year = True, ev_val, False
                             break
@@ -490,12 +540,14 @@ def build_contract_termination_warning(
     sat_str = "、".join(val_result.satisfied_metrics) if val_result.satisfied_metrics else "无"
     missing_str = "、".join(val_result.missing_metrics) if val_result.missing_metrics else "无"
 
-    # 1. 检查是否存在工具报错或代码异常
+    # 1. 检查最近一次工具执行是否存在未恢复的报错或代码异常（已由后续成功执行自愈的历史错误不应误归因）
     has_tool_error = False
+    saw_tool_message = False
     tool_error_detail = ""
     if messages:
         for m in reversed(messages):
             if m.get("role") == "tool":
+                saw_tool_message = True
                 content = str(m.get("content", ""))
                 error_signatures = (
                     "命令执行失败", "Traceback", "TypeError", "KeyError", "ValueError",
@@ -508,15 +560,14 @@ def build_contract_termination_warning(
                         if any(err in line_s for err in ("TypeError", "KeyError", "ValueError", "IndexError", "ZeroDivisionError", "未找到工作表")):
                             tool_error_detail = f"（检测到错误：{line_s[:120]}）"
                             break
-                    break
-
-    if not has_tool_error and telemetry and getattr(telemetry, "tool_calls_detail", None):
-        for detail in telemetry.tool_calls_detail:
-            if detail.get("status") == "error":
-                has_tool_error = True
-                t_name = detail.get("name")
-                tool_error_detail = f"（工具 {t_name} 执行异常）"
                 break
+
+    if not has_tool_error and not saw_tool_message and telemetry and getattr(telemetry, "tool_calls_detail", None):
+        last_detail = telemetry.tool_calls_detail[-1]
+        if last_detail.get("status") == "error":
+            has_tool_error = True
+            t_name = last_detail.get("name")
+            tool_error_detail = f"（工具 {t_name} 执行异常）"
 
     if val_result.comparison_error:
         reason = f"本轮核算证据或结论一致性校验未通过：{val_result.comparison_error}"

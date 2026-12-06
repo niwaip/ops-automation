@@ -227,6 +227,7 @@ export class UserSandboxService implements OnModuleInit, OnModuleDestroy {
     options?: {
       webSearch?: boolean;
       research?: boolean;
+      knowledge?: boolean;
       model?: string;
       modelDisplayName?: string;
       sessionId?: string;

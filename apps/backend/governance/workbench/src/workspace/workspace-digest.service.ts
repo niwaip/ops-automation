@@ -300,15 +300,25 @@ export class WorkspaceDigestService implements OnApplicationBootstrap {
     options?: RegenerateDigestDto
   ): Promise<WorkspaceFileDigest | null> {
     const text = await this.contentIndexer.getExtractedText(storagePath, fileName, mimeType);
-    if (!text) {
+    const hasText = Boolean(text && text.trim().length > 0);
+
+    if (!hasText && !options?.useAi) {
       return null;
     }
 
     let digest: WorkspaceFileDigest;
-    if (options?.useAi) {
-      digest = await this.extractDigestWithAi(text, fileName, mimeType, options);
+    if (hasText) {
+      digest = options?.useAi
+        ? await this.extractDigestWithAi(text!, fileName, mimeType, options)
+        : this.extractDigestFromText(text!, fileName, mimeType);
     } else {
-      digest = this.extractDigestFromText(text, fileName, mimeType);
+      digest = await this.extractMetadataDigestWithAi(
+        nodeId,
+        storagePath,
+        fileName,
+        mimeType,
+        options
+      );
     }
 
     const sanitizedDigest = cleanNullBytes(digest);
@@ -428,18 +438,7 @@ export class WorkspaceDigestService implements OnApplicationBootstrap {
           rawTopics = heuristicDigest.keyTopics;
         }
 
-        const filteredTopics = rawTopics
-          .map((t) => t.trim())
-          .filter((t) => {
-            const lower = t.toLowerCase();
-            return (
-              t.length >= 2 &&
-              !STOP_WORDS.has(lower) &&
-              !GENERIC_ACTION_TERMS.has(lower) &&
-              !GENERIC_ACTION_TERMS.has(t)
-            );
-          })
-          .slice(0, 8);
+        const filteredTopics = this.filterKeyTopics(rawTopics);
 
         // 深度合并结构化事实数据（AI 提取与规则模式提取互补）
         const mergedExtractedData: Record<string, any> = {
@@ -487,6 +486,159 @@ export class WorkspaceDigestService implements OnApplicationBootstrap {
       ...fallback,
       cleanedByAi: false,
       cleanedContent: `（AI 清洗未能成功响应，已降级为规则启发式摘要）`,
+    };
+  }
+
+  private filterKeyTopics(rawTopics: string[]): string[] {
+    return rawTopics
+      .map((t) => t.trim())
+      .filter((t) => {
+        const lower = t.toLowerCase();
+        return (
+          t.length >= 2 &&
+          !STOP_WORDS.has(lower) &&
+          !GENERIC_ACTION_TERMS.has(lower) &&
+          !GENERIC_ACTION_TERMS.has(t)
+        );
+      })
+      .slice(0, 8);
+  }
+
+  private resolveImageMimeType(fileName: string, mimeType?: string | null): string | null {
+    if (mimeType && mimeType.startsWith('image/') && !mimeType.includes('svg')) {
+      return mimeType;
+    }
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.bmp')) return 'image/bmp';
+    return null;
+  }
+
+  /**
+   * 针对无法提取纯文本的附件（图片通过多模态视觉识别，其他无文本附件基于文件名与元数据归纳）生成标签与摘要
+   */
+  public async extractMetadataDigestWithAi(
+    nodeId: string,
+    storagePath: string,
+    fileName: string,
+    mimeType?: string | null,
+    options?: RegenerateDigestDto
+  ): Promise<WorkspaceFileDigest> {
+    const aiOrchestratorUrl = getAiOrchestratorUrl();
+    const customPrompt = (options?.promptInstructions || '').trim();
+    const heuristicTopics = this.extractKeyTopics('', fileName);
+
+    const imageMime = this.resolveImageMimeType(fileName, mimeType);
+    let imageFiles: Array<{
+      fileId: string;
+      fileName: string;
+      mimeType: string;
+      size: number;
+      content: string;
+    }> = [];
+
+    if (imageMime && storagePath) {
+      try {
+        if (await this.storage.exists(storagePath)) {
+          const buf = await this.storage.getFile(storagePath);
+          // 限制单张图片 <= 10MB，避免超大 base64 请求超时
+          if (buf && buf.length > 0 && buf.length <= 10 * 1024 * 1024) {
+            imageFiles = [
+              {
+                fileId: nodeId,
+                fileName,
+                mimeType: imageMime,
+                size: buf.length,
+                content: buf.toString('base64'),
+              },
+            ];
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed to read image buffer for ${fileName}: ${err?.message || err}`);
+      }
+    }
+
+    const hasImage = imageFiles.length > 0;
+    const prompt = [
+      '你是一个专业的企业知识库多模态文档分类与标签提炼专家。',
+      hasImage
+        ? '请仔细识别并理解附带图片的真实画面内容（包括其中的架构图、文字、图表、界面、核心概念与技术实体），提炼 3~6 个高价值的领域/实体/主题标签（keyTopics），并给出 100~200 字的准确内容摘要（summary）。'
+        : '当前文件未能提取出纯文本正文（可能是扫描版 PDF、纯图幻灯片或二进制附件）。请仅根据文件名和文件类型元数据，提炼 3~6 个高价值的领域/实体/主题标签（keyTopics），并给出简明摘要（summary，切勿编造文件内部未体现的具体数值或细节）。',
+      '严禁输出无区分度的动词或泛词（如“截图”、“screenshot”、“解决方案”、“分析”、“报告”、“总结”、“附件”、“文件”等空洞词），优先提取品牌/厂商名、产品名、技术栈、业务领域、架构概念等专有名词。',
+      customPrompt ? `补充要求：${customPrompt}` : '',
+      `文件名：${fileName}`,
+      `MIME类型：${imageMime || mimeType || '未知'}`,
+      '',
+      '请严格输出合法 JSON（不要输出 markdown 代码块以外的额外废话）：',
+      '{',
+      hasImage
+        ? '  "summary": "100~200字的图片真实内容摘要（概括画面中的核心主题、架构、关键文字或结论）",'
+        : '  "summary": "简明扼要的附件主题说明（注明未提取到文本层，基于文件名元数据归纳）",',
+      '  "keyTopics": ["领域/实体标签1", "领域/实体标签2", "领域/实体标签3"]',
+      '}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const response = await axios.post<{ response?: string }>(
+        `${aiOrchestratorUrl}/ai/chat`,
+        {
+          message: prompt,
+          modelId: options?.modelId || 'default',
+          config: { mode: 'chat' },
+          ...(hasImage ? { files: imageFiles } : {}),
+        },
+        {
+          timeout: 90000,
+          headers: getInternalServiceHeaders(),
+        }
+      );
+
+      const reply = String(response.data?.response || '').trim();
+      const parsed = this.parseAiJsonResponse(reply);
+      if (parsed && typeof parsed === 'object') {
+        const rawTopics = Array.isArray(parsed.keyTopics) ? parsed.keyTopics.map(String) : [];
+        const filteredTopics = this.filterKeyTopics(rawTopics);
+        return {
+          summary:
+            typeof parsed.summary === 'string' && parsed.summary.trim()
+              ? parsed.summary.trim()
+              : `（未提取到文本层，基于文件名元数据归纳）${fileName}`,
+          keyTopics: filteredTopics.length > 0 ? filteredTopics : heuristicTopics,
+          headings: [],
+          charCount: 0,
+          wordCount: 0,
+          readingTimeMinutes: 1,
+          extractedAt: new Date().toISOString(),
+          hasExtractedText: false,
+          extractedData: null,
+          cleanedByAi: true,
+          aiModel: options?.modelId || 'default',
+          cleanPrompt: customPrompt || undefined,
+        };
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `AI metadata digest extraction failed for ${fileName}: ${err.message}. Falling back to filename heuristics.`
+      );
+    }
+
+    return {
+      summary: `（该附件暂未提取到文本层，已基于文件名自动提取基础标签）${fileName}`,
+      keyTopics: heuristicTopics,
+      headings: [],
+      charCount: 0,
+      wordCount: 0,
+      readingTimeMinutes: 1,
+      extractedAt: new Date().toISOString(),
+      hasExtractedText: false,
+      extractedData: null,
+      cleanedByAi: false,
     };
   }
 

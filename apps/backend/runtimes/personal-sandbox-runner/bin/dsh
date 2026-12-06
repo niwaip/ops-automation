@@ -48,6 +48,21 @@ def main():
     parser_skills = subparsers.add_parser("skills", help="List certified design and PPT skills")
     parser_skills.set_defaults(func=cmd_skills)
 
+    def _cmd_slash_commands(args):
+        import json as _json
+        from dsh_modules.skill_slash_registry import collect_declared_slash_commands
+        cmds = collect_declared_slash_commands()
+        if getattr(args, "json", False):
+            print(_json.dumps({"commands": cmds}, ensure_ascii=False, indent=2))
+        else:
+            for c in cmds:
+                aliases_str = f" ({', '.join(c.get('aliases') or [])})" if c.get("aliases") else ""
+                print(f"{c['command']}{aliases_str} -> {c['skill_id']} | {c['title']}")
+
+    parser_slash = subparsers.add_parser("slash-commands", help="List declaratively registered personal slash commands")
+    parser_slash.add_argument("--json", action="store_true", help="Output JSON")
+    parser_slash.set_defaults(func=_cmd_slash_commands)
+
     parser_skill = subparsers.add_parser("skill", help="Read or inspect a skill by name")
     parser_skill.add_argument("skill_name", help="Name or ID of skill to inspect")
     parser_skill.set_defaults(func=lambda args: print(read_skill(args.skill_name)))
@@ -66,6 +81,14 @@ def main():
     parser_run.add_argument(
         "--no-web-search", dest="web_search", action="store_false",
         help="Disable internet search retrieval for this run",
+    )
+    parser_run.add_argument(
+        "--knowledge", "-k", dest="knowledge", action="store_true", default=False,
+        help="Enable personal workspace knowledge base retrieval (default: disabled)",
+    )
+    parser_run.add_argument(
+        "--no-knowledge", dest="knowledge", action="store_false",
+        help="Disable personal workspace knowledge base retrieval",
     )
     parser_run.add_argument("--research", "-r", action="store_true", help="Explicitly enable deep research skill")
     parser_run.add_argument("--model", "-m", default=None, help="Model name (default: platform default)")

@@ -26,6 +26,32 @@ describe('applyReasoningRequestAdapter', () => {
     });
   });
 
+  it('enables Qwen thinking for both gateway and chat-template dialects when enabled', () => {
+    const payload: Record<string, unknown> = {
+      chat_template_kwargs: { custom_flag: true },
+    };
+
+    applyReasoningRequestAdapter(
+      payload,
+      {
+        provider: 'local',
+        baseURL: 'http://localhost:8000/v1',
+        model: 'qwen36-35b-a3b',
+        maxOutputTokens: 6000,
+      },
+      { enabled: true, effort: 'medium' }
+    );
+
+    expect(payload).toEqual({
+      reasoning_effort: 'medium',
+      enable_thinking: true,
+      chat_template_kwargs: {
+        custom_flag: true,
+        enable_thinking: true,
+      },
+    });
+  });
+
   it.each([
     ['low', { reasoning: { effort: 'low' } }],
     ['medium', { reasoning: { effort: 'medium' } }],

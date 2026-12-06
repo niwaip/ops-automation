@@ -32,6 +32,7 @@ import { ChatFeedbackService } from './chat-feedback.service';
 import { ChatMediaService } from './chat-media.service';
 import { ChatOrchestratorService } from './chat-orchestrator.service';
 import { parseChatSlashCommand } from './chat-slash-command.util';
+import { listPersonalSlashCommands } from './personal-slash-registry.util';
 import type {
 ChatAudioTranscriptionResponseDTO,
 ChatHistoryResponseDTO,
@@ -131,6 +132,32 @@ export class ChatController {
       return userId.trim();
     }
     return undefined;
+  }
+
+  @Public()
+  @Get('chat/slash-commands')
+  @ApiOperation({ summary: 'List declaratively registered personal slash commands' })
+  @ApiResponse({ status: 200, description: 'Slash commands loaded successfully' })
+  async listSlashCommands(
+    @Query('mode') mode: 'chat' | 'task' | undefined,
+    @Req() req: Request
+  ) {
+    if (mode === 'task') {
+      return { mode: 'task', commands: [] };
+    }
+    let userId: string | undefined;
+    try {
+      const identity = await this.chatOrchestratorService.resolveAuthenticatedUser(
+        req.headers.authorization
+      );
+      userId = this.resolveUserIdFromRequest(req, identity.userId);
+    } catch {
+      userId = this.resolveUserIdFromRequest(req, undefined);
+    }
+    return {
+      mode: 'chat',
+      commands: listPersonalSlashCommands({ userId }),
+    };
   }
 
   @Get('chat/sessions')

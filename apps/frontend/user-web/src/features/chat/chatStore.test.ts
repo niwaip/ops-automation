@@ -83,4 +83,39 @@ describe('useChatStore - fontSize preferences', () => {
     expect(nextState.currentSession).toBeTruthy();
     expect(nextState.currentSession?.id).not.toBe(initialSession?.id);
   });
+
+  it('openWithReferences opens a new session with quoted workspace files and clears taskContext', () => {
+    useChatStore.getState().setTaskContext({ taskTitle: '旧任务' });
+    const initialSession = useChatStore.getState().currentSession;
+
+    useChatStore.getState().openWithReferences({
+      files: [
+        {
+          fileId: 'file-1',
+          fileName: 'MCP协议详解.md',
+          mimeType: 'text/markdown',
+          size: 2048,
+          source: 'workspace',
+          workspaceNodeId: 'file-1',
+          workspaceId: 'ws-1',
+          workspaceType: 'personal',
+          storagePath: 'personal/ws-1/MCP协议详解.md',
+        },
+      ],
+      mode: 'task',
+    });
+
+    const nextState = useChatStore.getState();
+    expect(nextState.isOpen).toBe(true);
+    expect(nextState.chatMode).toBe('task');
+    expect(nextState.taskContext).toBeNull();
+    expect(nextState.draftMessage).toBe('');
+    expect(nextState.draftFiles).toHaveLength(1);
+    expect(nextState.draftFiles[0].storagePath).toBe('personal/ws-1/MCP协议详解.md');
+    expect(nextState.currentSession).toBeTruthy();
+    expect(nextState.currentSession?.id).not.toBe(initialSession?.id);
+
+    useChatStore.getState().clearDraftFiles();
+    expect(useChatStore.getState().draftFiles).toEqual([]);
+  });
 });

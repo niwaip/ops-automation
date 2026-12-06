@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 
+from .analysis_request_text import user_instruction
 from .semantic_decision import structured_decision, ground_user_quote
 from .skill_disclosure import (
     DEFAULT_ADMISSION_BODY_BUDGET,
@@ -143,11 +144,55 @@ def admit_skill(prompt, history, files, provisional, model, policy, telemetry, d
         from .preflight_probe import probe_session_attachments
         attachment_probe = probe_session_attachments(files, prompt=prompt)
     spreadsheet_input = any(Path(f).suffix.lower() in {'.xlsx', '.xlsm', '.xls', '.csv'} for f in files)
-    request = prompt.split('用户指令：')[-1]
+    request = user_instruction(prompt)
     from .task_intent import has_physical_artifact_request
     from .tool_routing import is_document_translation_task
     has_artifact_req = has_physical_artifact_request(request, attached_files=files)
     is_doc_translation = is_document_translation_task(prompt, provisional)
+
+    # 显式技能点名快捷通道 (< 1ms):
+    # 当用户明确指定专用技能（如“用structured-report 分析...”）时，
+    # 直接采纳该技能并加载完整规则，跳过耗时的 LLM 意图识别与准入往返。
+    is_explicit_fast_path = bool(
+        provisional.skill_id
+        and any(
+            str(r).startswith("fast_path:explicit_skill(")
+            for r in (getattr(provisional, "matched_reasons", None) or [])
+        )
+    )
+    if is_explicit_fast_path and not is_doc_translation:
+        provisional.source_formats = list(dict.fromkeys(Path(f).suffix.lower() for f in files))
+        task_mode = "execute" if (provisional.requires_execution or provisional.is_generate_intent) else "consult"
+        output_mode = "artifact" if (has_artifact_req or provisional.deliverables) else "conversation"
+        provisional.admission = {
+            "schema_version": 1,
+            "instruction_relation": "standalone",
+            "task_mode": task_mode,
+            "output_mode": output_mode,
+            "artifact_types": list(provisional.deliverables or []),
+            "skill_invocation": {"mode": "execute", "name": provisional.skill_id, "replace_defaults": False},
+            "requirements": [{"id": "req_explicit", "quote": request[:120]}],
+            "action": "use",
+            "skill_id": provisional.skill_id,
+            "use_default_rules": True,
+            "rule_basis": "explicit_skill_fast_path",
+            "reason": "applicable",
+            "question": "",
+        }
+        if not getattr(provisional, "skill_context", None):
+            provisional.skill_context = read_skill(provisional.skill_id, prompt=request) or ""
+            provisional.has_unloaded_sections = "【可用未展开章节" in provisional.skill_context
+        telemetry.record_guard(
+            "skill_admission",
+            "use",
+            {
+                "initial_candidate": provisional.skill_id,
+                "skill_id": provisional.skill_id,
+                "use_default_rules": True,
+                "reason": "explicit_skill_fast_path",
+            },
+        )
+        return provisional
 
     # 纯只读/查阅模式免检快轨 (Read Mode Fast Path, < 1ms):
     # 若任务不要求生成任何物理交付物，且无专有执行流水线要求 (not requires_execution)，且不涉及表格工作簿原地更新与文档交付:
@@ -173,8 +218,8 @@ def admit_skill(prompt, history, files, provisional, model, policy, telemetry, d
             }
         return provisional
     catalog = {s['id']: s for s in skills}
-    request = prompt.split('用户指令：')[-1]
-    users = list(dict.fromkeys(h['content'].split('用户指令：')[-1] for h in history if h.get('role') == 'user'))[-6:]
+    request = user_instruction(prompt)
+    users = list(dict.fromkeys(user_instruction(h['content']) for h in history if h.get('role') == 'user'))[-6:]
     users = [u for u in users if u != request]
     if len(request) + sum(map(len, users)) > 24000 or len(catalog) > 100:
         raise ValueError('技能准入上下文超出预算，未执行候选技能')
@@ -333,7 +378,8 @@ def admit_skill(prompt, history, files, provisional, model, policy, telemetry, d
             if selected and invocation['mode'] == 'execute' and not invocation['replace_defaults']:
                 record = catalog[selected]
                 names = [record['id'], record.get('name', ''), *(record.get('aliases') or [])]
-                has_default_rules = (record.get('type') == 'custom' or record.get('execution_mode') == 'verified_workflow')
+                exec_mode = str(record.get('execution_mode') or '').lower()
+                has_default_rules = (record.get('type') == 'custom' or exec_mode in ('verified_workflow', 'tool_workflow'))
                 if invocation['name'] not in names and verdict['use_default_rules']:
                     raise ValueError('整项调用对象与所选技能不一致，不能继承另一项技能的默认规则')
                 if has_default_rules and invocation['name'] in names and not verdict['use_default_rules']:
@@ -366,7 +412,11 @@ def admit_skill(prompt, history, files, provisional, model, policy, telemetry, d
                     routed.is_inspect_intent = False
                 else:
                     routed.is_inspect_intent = not (routed.is_guide_intent or routed.is_research_intent or routed.is_search_intent)
-                if catalog.get(selected, {}).get('execution_mode') != 'verified_workflow' and not is_spreadsheet_update_task:
+                if (
+                    catalog.get(selected, {}).get('execution_mode') != 'verified_workflow'
+                    and not catalog.get(selected, {}).get('requires_execution')
+                    and not is_spreadsheet_update_task
+                ):
                     routed.requires_execution = False
                 else:
                     routed.requires_execution = True
@@ -374,11 +424,13 @@ def admit_skill(prompt, history, files, provisional, model, policy, telemetry, d
                 routed.is_inspect_intent = False
                 routed.requires_execution = True
             # Only an admitted skill may contribute execution instructions.
-            # Certified craft/design skills contribute guidelines unconditionally;
-            # Custom workflow skills only contribute execution instructions when default rules are accepted.
-            is_certified = catalog.get(selected, {}).get('type') == 'certified'
+            # Certified craft/design skills and portable tool_workflow skills contribute execution
+            # methodology regardless of storage directory; custom policy workflows require accepted defaults.
+            selected_record = catalog.get(selected, {}) if selected else {}
+            is_certified = selected_record.get('type') == 'certified'
+            is_tool_workflow = str(selected_record.get('execution_mode') or '').lower() == 'tool_workflow'
             selected_meta = inspected_meta.get(selected, {}) if selected else {}
-            if selected and (is_certified or verdict['use_default_rules']):
+            if selected and (is_certified or is_tool_workflow or verdict['use_default_rules']):
                 routed.skill_context = inspected[selected]
                 routed.has_unloaded_sections = bool(selected_meta.get('has_unloaded'))
             else:
@@ -423,7 +475,7 @@ def emit_admission_stop(error, prompt, history_file, history, telemetry):
     TelemetryStats.emit_final_output(text)
 
 
-def execution_contract_context(admission):
+def execution_contract_context(admission, has_method_context=False):
     if not admission:
         return ''
     extra = ''
@@ -432,8 +484,15 @@ def execution_contract_context(admission):
             extra = '\n【注意】本轮任务为独立指令(standalone)，不继承前序轮次中未重申的限定条件；请基于原始输入数据完整计算并生成物理交付文件。'
         else:
             extra = '\n【注意】本轮任务为独立指令(standalone)，不继承前序轮次中未重申的限定条件或文件交付格式；请基于原始输入数据完整计算，并在对话中直接回复结论。'
+    if admission.get('action') == 'use' and has_method_context:
+        if admission.get('use_default_rules'):
+            rule_clause = '已完整启用该技能及其默认工作流与领域配置，请严格遵循技能文档中的内置 CLI 脚本与校验步骤执行。'
+        else:
+            rule_clause = '已加载该技能的技术执行流程，请遵循其中的脚本与工具校验步骤（不额外继承默认业务筛选口径或未要求的交付）。'
+    else:
+        rule_clause = '没有接受默认规则时，技能仅提供方法参考。'
     return ('[本轮共享技能准入契约] 以下为已核对的任务范围，仍受运行时权限与执行证据约束；'
-            '不能从技能默认行为扩大业务口径或交付。没有接受默认规则时，技能仅提供方法参考。'
+            '不能从技能默认行为扩大业务口径或交付。' + rule_clause
             + extra + '\n'
             + json.dumps(admission, ensure_ascii=False))
 
@@ -456,8 +515,10 @@ def general_route(prompt, history, files, task_contract=None):
         routed.deliverables = list(contract_data.get('artifact_types', []))
         routed.requires_execution = routed.is_generate_intent
         routed.is_modify_intent = is_spreadsheet_update
-        if contract_data.get('reason') == 'no_skill_needed' or contract_data.get('task_mode') == 'consult':
+        if contract_data.get('reason') == 'no_skill_needed':
             routed.is_inspect_intent = False
+        elif contract_data.get('task_mode') == 'consult':
+            routed.is_inspect_intent = bool(routed.is_inspect_intent and not routed.is_generate_intent and not is_spreadsheet_update)
         else:
             routed.is_inspect_intent = False if is_spreadsheet_update else (not routed.is_generate_intent)
     return routed

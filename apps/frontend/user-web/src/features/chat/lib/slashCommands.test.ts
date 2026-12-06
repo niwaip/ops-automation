@@ -1,10 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
   WORK_SLASH_COMMANDS,
   PERSONAL_SLASH_COMMANDS,
   matchSlashCommands,
   isWorkSlashCommand,
   isPersonalSlashCommand,
+  registerDynamicPersonalSlashCommands,
+  clearDynamicPersonalSlashCommands,
 } from './slashCommands';
 
 describe('Decoupled Slash Commands Toolchain', () => {
@@ -121,5 +123,41 @@ describe('Decoupled Slash Commands Toolchain', () => {
     expect(personalHelp).toBeDefined();
     expect(personalHelp?.aliases).toContain('/?');
     expect(personalHelp?.aliases).toContain('/帮助');
+  });
+
+  describe('Declarative dynamic personal slash command registration', () => {
+    afterEach(() => {
+      clearDynamicPersonalSlashCommands();
+    });
+
+    it('exposes skill-declared slash commands and aliases in personal mode autocomplete without leaking to work mode', () => {
+      registerDynamicPersonalSlashCommands([
+        {
+          command: '/matrixrun',
+          aliases: ['/mx', '/矩阵'],
+          title: '矩阵多期分析',
+          description: '基于领域知识配置提取并对比多期扫描报表',
+          skillId: 'matrix-skill',
+          badge: '专项技能',
+          placeholderHint: '输入 /matrixrun 对比5月和6月',
+          scope: 'personal',
+        },
+      ]);
+
+      const personalAll = matchSlashCommands('/', 'chat');
+      const matchedMain = matchSlashCommands('/matr', 'chat');
+      const matchedAlias = matchSlashCommands('/mx', 'chat');
+      const workMatch = matchSlashCommands('/matr', 'task');
+
+      expect(personalAll.some((c) => c.command === '/matrixrun')).toBe(true);
+      expect(matchedMain[0]?.command).toBe('/matrixrun');
+      expect(matchedMain[0]?.placeholderHint).toBe('输入 /matrixrun 对比5月和6月');
+      expect(matchedAlias.some((c) => c.command === '/matrixrun')).toBe(true);
+      expect(workMatch).toHaveLength(0);
+
+      expect(isPersonalSlashCommand('/matrixrun 5月')).toBe(true);
+      expect(isPersonalSlashCommand('/mx')).toBe(true);
+      expect(isWorkSlashCommand('/matrixrun 5月')).toBe(false);
+    });
   });
 });

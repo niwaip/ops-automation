@@ -219,5 +219,81 @@ class SkillAdmissionTests(unittest.TestCase):
         self.assertFalse(route.admission['use_default_rules'])
         self.assertEqual(route.admission['question'], '')
 
+    def test_tool_workflow_skill_behaves_identically_when_migrated_to_custom_and_enforces_defaults(self):
+        from dsh_modules.skill_admission import execution_contract_context
+        for skill_type in ('certified', 'custom'):
+            with self.subTest(skill_type=skill_type):
+                skills = [{
+                    'id': 'portable-cli',
+                    'name': 'portable-cli',
+                    'description': '便携命令行技能',
+                    'type': skill_type,
+                    'execution_mode': 'tool_workflow',
+                    'requires_execution': True,
+                }]
+                request = '用 portable-cli 分析附件'
+                self.intent_invocation = {'mode': 'execute', 'name': 'portable-cli', 'replace_defaults': False}
+                calls = []
+
+                def responder(payload, attempt):
+                    calls.append(attempt)
+                    if attempt == 1:
+                        return {**self.decision(action='use', skill='portable-cli', defaults=False, request=request)}
+                    return {**self.decision(action='use', skill='portable-cli', defaults=True, request=request)}
+
+                with redirect_stdout(io.StringIO()):
+                    provisional = SkillRouter.route(request, available_skills=skills, selection={'skill_id': 'portable-cli'}, load_skill_context=False)
+                def model(messages, **kwargs):
+                    payload = json.loads(messages[-1]['content'])
+                    if kwargs['tools'][0]['function']['name'] == 'submit_task_intent':
+                        result = {'task_mode': 'execute', 'output_mode': 'conversation', 'artifact_types': [],
+                                  'skill_invocation': self.intent_invocation, 'requirements': [{'id': 'goal', 'quote': request}]}
+                    else:
+                        result = responder(payload, len(calls) + 1)
+                        result = {k: v for k, v in result.items() if k not in {'task_mode', 'output_mode', 'artifact_types', 'skill_invocation', 'requirements'}}
+                    return {'finish_reason': 'tool_calls', 'content': '', 'tool_calls': [{'type': 'function',
+                        'function': {'name': kwargs['tools'][0]['function']['name'], 'arguments': json.dumps(result)}}]}
+                with patch('dsh_modules.semantic_decision.call_model_proxy', side_effect=model), redirect_stdout(io.StringIO()):
+                    route = admit_skill(request, [], ['a.pdf'], provisional, 'configured-model', None, self.telemetry,
+                                        time.monotonic() + 60, available_skills=skills, read_body=lambda _: 'CLI workflow body')
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(route.admission['use_default_rules'])
+                self.assertIn('CLI workflow body', route.skill_context)
+
+                # Implicit invocation still injects tool_workflow method body even as custom, and contract stays consistent
+                contract = execution_contract_context(
+                    {'action': 'use', 'skill_id': 'portable-cli', 'use_default_rules': False},
+                    has_method_context=True,
+                )
+                self.assertIn('技术执行流程', contract)
+                self.assertNotIn('仅提供方法参考', contract)
+
+                contract_full = execution_contract_context(
+                    {'action': 'use', 'skill_id': 'portable-cli', 'use_default_rules': True},
+                    has_method_context=True,
+                )
+                self.assertIn('严格遵循技能文档', contract_full)
+                self.assertNotIn('仅提供方法参考', contract_full)
+
+    def test_explicit_skill_mention_uses_fast_path_without_intent_llm(self):
+        skills = [{'id': 'structured-report', 'name': 'structured-report', 'description': 'PDF report',
+                   'deliverables': ['.xlsx'], 'requires_execution': True, 'inspect_requires_execution': True,
+                   'execution_mode': 'tool_workflow', 'default_rounds': 5, 'aliases': []}]
+        request = '用structured-report 分析 现款ORVEX Gas什么时候打切？'
+        with redirect_stdout(io.StringIO()):
+            provisional = SkillRouter.route(request, files=['a.pdf'], available_skills=skills, load_skill_context=False)
+        self.assertEqual(provisional.skill_id, 'structured-report')
+        self.assertTrue(provisional.requires_execution)
+        self.assertIn('fast_path:explicit_skill(structured-report)', provisional.matched_reasons)
+
+        with patch('dsh_modules.semantic_decision.call_model_proxy', side_effect=AssertionError('should not call LLM')), \
+             patch('dsh_modules.skill_admission.read_skill', return_value='CLI workflow body'):
+            route = admit_skill(request, [], ['a.pdf'], provisional, 'configured-model', None, self.telemetry,
+                                time.monotonic() + 60, available_skills=skills)
+        self.assertEqual(route.skill_id, 'structured-report')
+        self.assertEqual(route.admission['task_mode'], 'execute')
+        self.assertTrue(route.admission['use_default_rules'])
+        self.assertIn('CLI workflow body', route.skill_context)
+
 
 if __name__ == '__main__': unittest.main()

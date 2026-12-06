@@ -12,6 +12,12 @@ import { WorkspaceContentIndexerService } from './workspace-content-indexer.serv
 import { WorkspaceDigestService } from './workspace-digest.service';
 import type { SaveTextNoteDto, WorkspaceFileDigest } from './dto/workspace.dto';
 import type { SyncedArtifactInfo } from './workspace-artifact-sync.helper';
+import {
+  appendAssociatedTurnsIfOverCompressed,
+  buildContextFlow,
+  buildNoteRefinementPrompt,
+  parseAiNoteJsonResponse,
+} from './workspace-note-ai-prompt.helper';
 
 export interface RefineFolderAndNoteParams {
   folderNodeId: string;
@@ -76,83 +82,46 @@ export class WorkspaceNoteAiHelper {
       const now = new Date();
       const dateTag = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
 
-      const prompt = [
-        '你是一个企业级 AI 智能运维与知识资产工程师。',
-        '用户在沙盒环境中进行了一次工作会话，现需要将本次会话成果归档到工作空间的一个专属文件夹中。',
-        '请根据以下用户提问、AI 回答、底层原始数据以及生成的交付文件列表，完成两项任务：',
-        '1. 为本次成果创建规范的专属文件夹名称，以便于日后翻阅和管理。',
-        '2. 将会话与产物提炼为高浓度、结构清晰的 Markdown 总结报告。',
-        '',
-        `【当前日期标签】: ${dateTag}`,
-        `【用户提问背景】: ${userQuestion}`,
-        '',
-        '【AI 回答与分析详情】:',
+      // 智能判定是否存在多轮候选上下文流，并在总预算内完整保留上下关联轮次
+      const hasMultiTurnContext = Array.isArray(dto.contextMessages) && dto.contextMessages.length > 1;
+      const { contextFlowText, turnEntries } = hasMultiTurnContext
+        ? buildContextFlow(dto)
+        : { contextFlowText: '', turnEntries: [] };
+
+      const prompt = buildNoteRefinementPrompt({
+        hasMultiTurnContext,
+        dateTag,
+        contextFlowText,
+        userQuestion,
         rawContent,
-        '',
         artifactsContext,
-        '',
-        rawDataText ? `【底层原始执行数据】:\n${rawDataText.slice(0, 8000)}` : '',
-        '',
-        '请严格输出合法 JSON（不要输出 markdown 代码块以外的冗余文本），JSON 结构定义如下：',
-        '{',
-        `  "folderName": "规范命名的专属文件夹名称。必须严格遵守格式：${dateTag}_[分类标签]_[核心业务主题]，例如：${dateTag}_技术调研_DeepSeek Harness安装配置指南，或者 ${dateTag}_架构设计_分布式工作流编排方案。分类为2~4个汉字，核心主题为6~20个汉字，不要有特殊符号",`,
-        '  "title": "高度凝练、结构清晰的中文文档标题（不超过 30 个字，包含关键实体与事件）",',
-        '  "tags": ["3~6个紧密关联本会话具体内容的核心实体与领域专有名词（每个标签必须为2~6字的专有名词，如公司名、产品名、业务领域名、技术栈名，例如：DeepSeek、Harness、网络安全、财务自动化、态势感知、容器运维、三景贸易）。【严禁动词与泛词】：严禁输出包含“解决方案”、“解决”、“安装配置”、“环境部署”、“技术调研”、“论文分析”、“分析”、“报告”、“总结”、“指南”等动词或文体泛词，严禁输出“AI沉淀”、“知识候选”等空洞标签"],',
-        '  "summary": "150~250字的高浓度业务与运维执行摘要",',
-        '  "refinedContent": "清洗去噪、层级分明的结构化 Markdown 正文（包含核心结论、关键细节与实操建议，不要包含一级标题，使用 ## 与 ### 分块。若原文包含图片语法 ![...](...)，请务必在正文相应位置原样保留完整的图片引用语法，严禁丢弃图片！）",',
-        '  "artifactsDescription": [',
-        '    { "fileName": "文件名.ext", "description": "一句话介绍该交付文件的具体内容和作用" }',
-        '  ]',
-        '}',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+        rawDataText,
+      });
 
       let effectiveModel = dto.aiModel || 'default';
       let fallbackUsed = false;
-      let response: any;
-      try {
-        response = await axios.post<{ response?: string }>(
-          `${aiOrchestratorUrl}/ai/chat`,
-          {
-            message: prompt,
-            modelId: effectiveModel,
-            config: { mode: 'chat' },
-          },
-          {
-            timeout: 90000,
-            headers: getInternalServiceHeaders(),
-          }
-        );
-      } catch (postErr: any) {
-        this.logger.warn(`AI refinement call with model ${dto.aiModel} failed: ${postErr.message}`);
-      }
+      let reply = await this.invokeStatelessRefinementModel(
+        aiOrchestratorUrl,
+        effectiveModel,
+        prompt,
+        userId
+      );
 
-      let reply = String(response?.data?.response || '').trim();
-      if (!reply || reply.includes('未初始化')) {
-        this.logger.log(`Model ${dto.aiModel || 'default'} unavailable; falling back to default model for refinement.`);
+      if ((!reply || reply.includes('未初始化')) && effectiveModel !== 'default') {
+        this.logger.log(
+          `Model ${dto.aiModel || 'default'} unavailable; falling back to default model for refinement.`
+        );
         fallbackUsed = true;
         effectiveModel = 'default';
-        try {
-          const fallbackResp = await axios.post<{ response?: string }>(
-            `${aiOrchestratorUrl}/ai/chat`,
-            {
-              message: prompt,
-              modelId: 'default',
-              config: { mode: 'chat' },
-            },
-            {
-              timeout: 90000,
-              headers: getInternalServiceHeaders(),
-            }
-          );
-          reply = String(fallbackResp.data?.response || '').trim();
-        } catch (fbErr: any) {
-          this.logger.warn(`Fallback to default model also failed: ${fbErr.message}`);
-        }
+        reply = await this.invokeStatelessRefinementModel(
+          aiOrchestratorUrl,
+          effectiveModel,
+          prompt,
+          userId
+        );
       }
 
-      let parsed = this.parseAiJsonResponse(reply);
+      let parsed = parseAiNoteJsonResponse(reply);
       let isAiRefined = true;
       if (!parsed || !parsed.title || !parsed.refinedContent) {
         this.logger.warn(
@@ -191,7 +160,7 @@ export class WorkspaceNoteAiHelper {
           folderNodeId,
           rawAiFolderName,
           dateTag,
-          parsed.title
+          parsed.title || dto.title.trim()
         );
 
         try {
@@ -214,6 +183,15 @@ export class WorkspaceNoteAiHelper {
           : dto.tags || ['AI沉淀', '知识候选'];
       const refinedSummary = String(parsed.summary || '').trim();
       let refinedBody = String(parsed.refinedContent).trim();
+
+      if (isAiRefined) {
+        refinedBody = appendAssociatedTurnsIfOverCompressed({
+          refinedBody,
+          turnEntries,
+          includedTurnNumbers: parsed.includedTurnNumbers,
+          rawContent,
+        });
+      }
 
       // 保留原文中的图片标签
       const imageTags: string[] = [];
@@ -253,9 +231,11 @@ export class WorkspaceNoteAiHelper {
       bodySections.push(`# ${refinedTitle}`);
       bodySections.push('');
 
-      // 顶部结构化元数据面板：提问背景 + 核心标签 + 高浓缩 Executive Summary
+      // 顶部结构化元数据面板：主题范畴/提问背景 + 核心标签 + 高浓缩 Executive Summary
       const metaLines: string[] = [];
-      if (dto.userQuery && dto.userQuery.trim()) {
+      if (parsed.topicSummaryScope && String(parsed.topicSummaryScope).trim()) {
+        metaLines.push(`> 🎯 **主题范畴**：${String(parsed.topicSummaryScope).trim()}`);
+      } else if (dto.userQuery && dto.userQuery.trim()) {
         metaLines.push(`> 📌 **提问背景**：${dto.userQuery.trim()}`);
       }
       if (refinedTags.length > 0) {
@@ -472,47 +452,38 @@ export class WorkspaceNoteAiHelper {
     }
   }
 
-  private parseAiJsonResponse(content: string): any {
-    if (!content) return null;
-    let text = content.trim();
-    if (text.startsWith('```')) {
-      text = text.replace(/^```(?:json)?\s*\n?/, '').replace(/\n?```\s*$/, '').trim();
-    }
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
+  /**
+   * 通过无状态模型网关 (/ai/model/call) 发起单次提炼调用，避免污染 chat_session:default 历史。
+   */
+  private async invokeStatelessRefinementModel(
+    aiOrchestratorUrl: string,
+    modelId: string,
+    prompt: string,
+    userId: string
+  ): Promise<string> {
     try {
-      return JSON.parse(jsonMatch[0]);
-    } catch {
-      // 容错 1：替换 JSON 字符串中未转义的控制字符与破坏换行
-      try {
-        const cleaned = jsonMatch[0]
-          .replace(/[\u0000-\u001F\u007F-\u009F]/g, (c) => {
-            if (c === '\n') return '\\n';
-            if (c === '\r') return '\\r';
-            if (c === '\t') return '\\t';
-            return '';
-          });
-        return JSON.parse(cleaned);
-      } catch {
-        // 容错 2：正则表达式抽取核心字段（仅在明确匹配到 refinedContent 时才解析，绝对不要用 summary 替代正文）
-        try {
-          const folderMatch = text.match(/"folderName"\s*:\s*"([^"]+)"/);
-          const titleMatch = text.match(/"title"\s*:\s*"([^"]+)"/);
-          const summaryMatch = text.match(/"summary"\s*:\s*"([^"]+)"/);
-          const contentMatch = text.match(/"refinedContent"\s*:\s*"([\s\S]*?)"(?:\s*,\s*"\w+"|\s*\})/);
-          if (titleMatch && titleMatch[1]) {
-            return {
-              folderName: folderMatch ? folderMatch[1] : undefined,
-              title: titleMatch[1],
-              summary: summaryMatch ? summaryMatch[1] : undefined,
-              refinedContent: contentMatch ? contentMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"') : undefined,
-            };
-          }
-        } catch {
-          // ignore
+      const response = await axios.post<{ result?: string; response?: string }>(
+        `${aiOrchestratorUrl}/ai/model/call`,
+        {
+          modelId,
+          prompt,
+          temperature: 0.2,
+          thinking: false,
+          responseFormat: 'json_object',
+          timeoutMs: 90000,
+        },
+        {
+          timeout: 95000,
+          headers: {
+            ...getInternalServiceHeaders(),
+            'x-user-id': userId,
+          },
         }
-        return null;
-      }
+      );
+      return String(response?.data?.result ?? response?.data?.response ?? '').trim();
+    } catch (err: any) {
+      this.logger.warn(`Stateless AI refinement call with model ${modelId} failed: ${err.message}`);
+      return '';
     }
   }
 }

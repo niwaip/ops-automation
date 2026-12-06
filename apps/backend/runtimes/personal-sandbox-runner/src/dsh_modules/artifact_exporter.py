@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Tuple, List, Optional
 
+from .analysis_request_text import user_instruction
 from .html_report_fallback import is_plausible_html_file, has_delivery_failure
 
 
@@ -122,7 +123,8 @@ class ArtifactExporter:
         cleaned_text = final_text
 
         from .skill_router import is_text_only_request, is_term_negated
-        if prompt and (is_text_only_request(prompt) or is_term_negated(prompt, "html") or is_term_negated(prompt, "ppt") or is_term_negated(prompt, "网页")):
+        request = user_instruction(prompt) if prompt else ""
+        if request and (is_text_only_request(request) or is_term_negated(request, "html") or is_term_negated(request, "ppt") or is_term_negated(request, "网页")):
             return final_text, []
 
         # 情况 A: 模型回复中直接包含了 ```html 代码块
@@ -235,14 +237,7 @@ class ArtifactExporter:
                     break
 
         # 仅当本轮具备明确的 HTML 产物意图，且该文件确系在当前轮次生成时，才执行未提及文件名的全局工作区探测
-        prompt_str = (prompt or "").lower()
-        user_cmd = prompt_str
-        if "用户指令：" in user_cmd:
-            user_cmd = user_cmd.split("用户指令：")[-1].strip()
-        elif "用户指令:" in user_cmd:
-            user_cmd = user_cmd.split("用户指令:")[-1].strip()
-        else:
-            user_cmd = re.sub(r'【(?:当前轮次用户上传附件|当前会话有效附件清单)】:[^\n]+\n?', '', user_cmd).strip()
+        user_cmd = user_instruction(prompt).lower()
 
         names_non_web_format = bool(
             re.search(r'(?:pptx?|slides?|幻灯片|演示文稿|pdf|docx?|word|xlsx?|excel)', user_cmd, re.I)
@@ -417,6 +412,7 @@ class ArtifactExporter:
         expected_deliverables: Optional[List[str]] = None,
         prompt: Optional[str] = None,
         *, is_inspect_intent: bool = False, is_generate_intent: bool = False,
+        output_mode: Optional[str] = None,
     ) -> List[dict]:
         """
         Scans workspace for newly created or mentioned document deliverables (docx, xlsx, pptx, pdf, md, zip, etc.)
@@ -429,8 +425,12 @@ class ArtifactExporter:
         if is_inspect_intent and not is_generate_intent:
             return deliverables
 
+        if output_mode == "conversation" and not is_generate_intent and not expected_deliverables:
+            return deliverables
+
         from .skill_router import is_text_only_request, is_term_negated
-        if prompt and is_text_only_request(prompt):
+        request = user_instruction(prompt) if prompt else ""
+        if request and is_text_only_request(request):
             return deliverables
 
         doc_exts = {".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".pdf", ".md", ".zip", ".csv"}
@@ -439,11 +439,11 @@ class ArtifactExporter:
         special_tech_files = {"dockerfile", "docker-compose.yml", "docker-compose.yaml"}
         has_tech_intent = bool(
             (expected_deliverables and any(ext.lower() in tech_exts or ext.lower() in special_tech_files for ext in expected_deliverables))
-            or (prompt and re.search(r'(?:脚本|\.sh|\.sql|\.py|dockerfile|docker-compose|配置文件|yaml|yml)', prompt, re.I))
+            or (request and re.search(r'(?:脚本|\.sh|\.sql|\.py|dockerfile|docker-compose|配置文件|yaml|yml)', request, re.I))
         )
         has_visual_intent = bool(
             (expected_deliverables and any(ext.lower() in visual_exts for ext in expected_deliverables))
-            or (prompt and re.search(r'(?:柱状图|折线图|饼图|散点图|雷达图|图表|可视化|画图|绘图|\.html|\.png|\.svg)', prompt, re.I))
+            or (request and re.search(r'(?:柱状图|折线图|饼图|散点图|雷达图|图表|可视化|画图|绘图|\.html|\.png|\.svg)', request, re.I))
         )
         allowed_exts = set(doc_exts)
         if has_tech_intent:
@@ -458,7 +458,7 @@ class ArtifactExporter:
 
         # 若期望 PDF 且工作区尚无有效 PDF，尝试从当前生成的 Markdown 自动编译为 PDF
         from .pdf_output_contract import requests_pdf_output
-        if requests_pdf_output(prompt, expected_deliverables):
+        if requests_pdf_output(request, expected_deliverables):
             try:
                 from .deliverable_contract import materialize_pdf_from_markdown
                 auto_pdf = materialize_pdf_from_markdown(
@@ -480,7 +480,7 @@ class ArtifactExporter:
             try:
                 from .deliverable_contract import materialize_config_or_code_deliverable
                 auto_tech_files = materialize_config_or_code_deliverable(
-                    prompt=prompt or "",
+                    prompt=request,
                     final_text=final_text,
                     workspace_dir=workspace_dir,
                     turn_start_time=turn_start_time
@@ -532,9 +532,9 @@ class ArtifactExporter:
         )
         target_is_tech_file = bool(
             (expected_deliverables and any(ext.lower() in [".sh", ".sql", ".py", ".yaml", ".yml", "dockerfile"] for ext in expected_deliverables))
-            or (prompt and re.search(r'(?:脚本|\.sh|\.sql|\.py|dockerfile|docker-compose)', prompt, re.I))
+            or (request and re.search(r'(?:脚本|\.sh|\.sql|\.py|dockerfile|docker-compose)', request, re.I))
         )
-        user_wants_md = prompt and bool(re.search(r"(?:\.md\b|\bmarkdown\b|md\s*文件)", prompt, re.I))
+        user_wants_md = bool(request and re.search(r"(?:\.md\b|\bmarkdown\b|md\s*文件)", request, re.I))
         if (target_is_binary_doc or target_is_tech_file) and not user_wants_md:
             non_md = [d for d in deliverables if not d["fileName"].lower().endswith(".md")]
             if non_md:

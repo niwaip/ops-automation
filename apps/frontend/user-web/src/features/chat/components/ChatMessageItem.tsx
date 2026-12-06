@@ -49,6 +49,7 @@ import styles from '../pages/ChatPage.module.css';
 interface ChatMessageItemProps {
   message: ChatMessage;
   userQuery?: string;
+  contextMessages?: ChatMessage[];
   actionLoadingByMessage?: Record<string, 'approve' | 'reject' | undefined>;
   actionLoading?: 'approve' | 'reject' | undefined;
   expandedThought: boolean;
@@ -70,6 +71,7 @@ interface ChatMessageItemProps {
 export const ChatMessageItem = memo(function ChatMessageItem({
   message,
   userQuery,
+  contextMessages,
   actionLoadingByMessage,
   actionLoading,
   expandedThought,
@@ -548,7 +550,11 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                       <SaveWorkflowAction executionId={executionId} />
                     ) : null}
                     {!message.isStreaming ? (
-                      <SaveToWorkspaceAction message={message} userQuery={userQuery} />
+                      <SaveToWorkspaceAction
+                        message={message}
+                        userQuery={userQuery}
+                        contextMessages={contextMessages}
+                      />
                     ) : null}
                     {!message.isStreaming ? (
                       <SaveToTodoAction message={message} userQuery={userQuery} />

@@ -132,7 +132,8 @@ export interface EmbedWorkspaceDeliverablesOptions {
   sessionFiles?: string[];
   turnStartTime?: number;
   embedDownloadCards?: boolean;
-  onArtifact?: (artifact: { type: string; name: string; downloadUrl: string }) => void;
+  metrics?: Record<string, unknown>;
+  onArtifact?: (artifact: { type: string; name: string; downloadUrl: string; url?: string }) => void;
   getWorkspaceFilePath: (userId: string, fileName: string) => string | null;
   onImageResolveError?: (fileName: string, err: any) => void;
 }
@@ -408,5 +409,125 @@ export function embedWorkspaceDeliverablesAndImagesInAnswer(
     result = result.trimEnd() + `\n\n> 📥 **生成产物已就绪**：\n` + downloadCards.map((c) => `> ${c}`).join('\n') + '\n';
   }
 
+  // 4. 提取正文或资料来源中的网络参考链接，提升为前端卡片可交互呈现的 search_result artifacts
+  if (options.onArtifact) {
+    const seenUrls = new Set<string>();
+    const webArtifacts = extractWebSearchArtifacts(result, seenUrls);
+    for (const wa of webArtifacts) {
+      seenUrls.add(wa.url.toLowerCase());
+      options.onArtifact(wa);
+    }
+    const metricArtifacts = extractRetrievalArtifactsFromMetrics(options.metrics, seenUrls);
+    for (const ma of metricArtifacts) {
+      seenUrls.add(ma.url.toLowerCase());
+      options.onArtifact(ma);
+    }
+  }
+
   return result;
+}
+
+/**
+ * 提取正文或资料引用来源中的有效 Web URL 与个人工作区资料链接，转换为可交互的 search_result artifacts
+ */
+export function extractWebSearchArtifacts(
+  text: string,
+  existingUrls?: Set<string>
+): Array<{ type: string; name: string; downloadUrl: string; url: string }> {
+  if (!text) return [];
+  const results: Array<{ type: string; name: string; downloadUrl: string; url: string }> = [];
+  const seenUrls = new Set<string>(existingUrls || []);
+  const matches = text.matchAll(/\[([^\]\n]+)\]\(((?:https?:\/\/|\/workspaces\?)[^\s)]+)\)/g);
+  for (const match of matches) {
+    const title = match[1]?.trim();
+    const url = match[2]?.trim();
+    if (!url) continue;
+    const lowerUrl = url.toLowerCase();
+    if (seenUrls.has(lowerUrl) || lowerUrl.includes('/renders/') || lowerUrl.startsWith('javascript:')) {
+      continue;
+    }
+    seenUrls.add(lowerUrl);
+    results.push({
+      type: 'search_result',
+      name: title || url,
+      downloadUrl: url,
+      url,
+    });
+  }
+  return results;
+}
+
+/**
+ * 从沙箱遥测指标（metrics.guardDecisions, metrics.toolCalls）中提取已检索/命中的网络来源与知识库文档，提权为 search_result artifacts
+ */
+export function extractRetrievalArtifactsFromMetrics(
+  metrics?: Record<string, unknown>,
+  existingUrls?: Set<string>
+): Array<{ type: string; name: string; downloadUrl: string; url: string }> {
+  if (!metrics || typeof metrics !== 'object') return [];
+  const results: Array<{ type: string; name: string; downloadUrl: string; url: string }> = [];
+  const seenUrls = new Set<string>(existingUrls || []);
+
+  const addArtifact = (rawUrl?: string, rawName?: string) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return;
+    const url = rawUrl.trim();
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('/workspaces?'))) {
+      return;
+    }
+    const lowerUrl = url.toLowerCase();
+    if (seenUrls.has(lowerUrl) || lowerUrl.includes('/renders/') || lowerUrl.startsWith('javascript:')) {
+      return;
+    }
+    seenUrls.add(lowerUrl);
+    const name = rawName?.trim() || url;
+    results.push({
+      type: 'search_result',
+      name,
+      downloadUrl: url,
+      url,
+    });
+  };
+
+  // 1. 从 guardDecisions 中提取 retrieval_selection 选中的网络与个人资料，以及 personal_workspace documents
+  const guardDecisions = metrics.guardDecisions;
+  if (Array.isArray(guardDecisions)) {
+    for (const gd of guardDecisions) {
+      if (!gd || typeof gd !== 'object') continue;
+      const reason = (gd as Record<string, any>).reason;
+      if (reason && typeof reason === 'object') {
+        if (Array.isArray(reason.selected)) {
+          for (const item of reason.selected) {
+            if (item && typeof item === 'object') {
+              addArtifact(item.url, item.title || item.name);
+            }
+          }
+        }
+        if (Array.isArray(reason.documents)) {
+          for (const doc of reason.documents) {
+            if (doc && typeof doc === 'object') {
+              addArtifact(doc.url, doc.name);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2. 从 toolCalls 中提取 fetch_page / web_search 成功调用的 URL
+  const toolCalls = metrics.toolCalls;
+  if (Array.isArray(toolCalls)) {
+    for (const tc of toolCalls) {
+      if (!tc || typeof tc !== 'object') continue;
+      const tcObj = tc as Record<string, any>;
+      if (tcObj.status === 'error' || tcObj.status === 'blocked') continue;
+      const params = tcObj.params;
+      if (params && typeof params === 'object') {
+        if (tcObj.name === 'fetch_page' && typeof params.url === 'string') {
+          addArtifact(params.url, params.url);
+        }
+      }
+    }
+  }
+
+  return results;
 }

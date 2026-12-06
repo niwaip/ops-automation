@@ -4,7 +4,8 @@ Skills scanning, discovery and template retrieval for DeepSeek Harness.
 
 from pathlib import Path
 from typing import Optional
-from .config import CUSTOM_SKILL_DIR, SKILL_DIR, print_banner
+from . import config as dsh_config
+from .config import print_banner
 
 
 def get_available_skills() -> list:
@@ -13,8 +14,8 @@ def get_available_skills() -> list:
     seen_ids = set()
 
     skill_search_dirs = [
-        (Path(CUSTOM_SKILL_DIR), "custom"),
-        (Path(SKILL_DIR), "certified")
+        (Path(dsh_config.CUSTOM_SKILL_DIR), "custom"),
+        (Path(dsh_config.SKILL_DIR), "certified")
     ]
 
     for s_dir, skill_type in skill_search_dirs:
@@ -27,6 +28,7 @@ def get_available_skills() -> list:
             manifest_file = item / "manifest.json"
             triggers = []
             tags = []
+            slash_commands = []
             mode = ""
             category = ""
             if manifest_file.exists():
@@ -40,6 +42,9 @@ def get_available_skills() -> list:
                         raw_tags = m_data.get("tags") or []
                         if isinstance(raw_tags, list):
                             tags.extend([str(t).strip().lower() for t in raw_tags if t])
+                        raw_slash = m_data.get("slash_commands") or m_data.get("slashCommands") or []
+                        if isinstance(raw_slash, list):
+                            slash_commands.extend(raw_slash)
                         if m_data.get("mode"):
                             mode = str(m_data["mode"]).strip().lower()
                         if m_data.get("category"):
@@ -81,11 +86,15 @@ def get_available_skills() -> list:
                 "triggers": triggers,
                 "aliases": [item.name.lower()],
                 "deliverables": default_deliv,
+                "input_formats": [],
                 "requires_execution": default_exec,
+                "inspect_requires_execution": False,
+                "pdf_vision_policy": "",
                 "default_rounds": default_rounds,
                 "tags": tags,
                 "mode": mode,
                 "category": category,
+                "slash_commands": slash_commands,
             }
             if skill_file.exists():
                 try:
@@ -126,6 +135,13 @@ def get_available_skills() -> list:
                                         deliv_item = stripped.lstrip("-").strip().strip("\"'").lower()
                                         if deliv_item:
                                             meta["deliverables"].append(deliv_item)
+                                        i += 1
+                                        continue
+
+                                    if stripped.startswith("-") and current_block_key == "input_formats":
+                                        fmt_item = stripped.lstrip("-").strip().strip("\"'").lower()
+                                        if fmt_item:
+                                            meta["input_formats"].append(fmt_item)
                                         i += 1
                                         continue
 
@@ -203,6 +219,13 @@ def get_available_skills() -> list:
                                             else:
                                                 meta["deliverables"] = []
                                                 current_block_key = "deliverables"
+                                        elif k == "input_formats":
+                                            if v.startswith("[") and v.endswith("]"):
+                                                parts_if = [t.strip().strip("\"'").lower() for t in v[1:-1].split(",") if t.strip()]
+                                                meta["input_formats"] = parts_if
+                                            else:
+                                                meta["input_formats"] = []
+                                                current_block_key = "input_formats"
                                         elif k == "mode":
                                             if v:
                                                 meta["mode"] = v.lower()
@@ -213,8 +236,23 @@ def get_available_skills() -> list:
                                             current_block_key = "od"
                                         elif k == "requires_execution":
                                             meta["requires_execution"] = v.lower() in ("true", "1", "yes")
+                                        elif k == "inspect_requires_execution":
+                                            meta["inspect_requires_execution"] = v.lower() in ("true", "1", "yes")
+                                        elif k == "pdf_vision_policy":
+                                            if v:
+                                                meta["pdf_vision_policy"] = v.lower()
+                                        elif k == "forbid_fullpage_pdf_vision":
+                                            if v.lower() in ("true", "1", "yes") and not meta["pdf_vision_policy"]:
+                                                meta["pdf_vision_policy"] = "sliced_only"
                                         elif k == "execution_mode":
-                                            meta["execution_mode"] = v
+                                            meta["execution_mode"] = v.strip().strip("\"'").lower()
+                                        elif k in ("slash_commands", "slashCommands"):
+                                            from .skill_slash_registry import parse_slash_commands_from_frontmatter
+                                            parsed_cmds, next_i = parse_slash_commands_from_frontmatter(lines, i)
+                                            if parsed_cmds:
+                                                meta["slash_commands"].extend(parsed_cmds)
+                                            i = next_i
+                                            continue
                                         elif k == "default_rounds":
                                             try:
                                                 meta["default_rounds"] = int(v)
@@ -235,6 +273,9 @@ def get_available_skills() -> list:
                     pass
             meta["triggers"] = list(dict.fromkeys(meta["triggers"]))
             meta["aliases"] = list(dict.fromkeys(meta["aliases"]))
+            if meta["slash_commands"]:
+                from .skill_slash_registry import normalize_slash_command_entries
+                meta["slash_commands"] = normalize_slash_command_entries(meta["slash_commands"], item.name, meta)
             skills.append(meta)
             seen_ids.add(item.name)
     from .mcp_skill_catalog import available_mcp_skills
@@ -246,20 +287,20 @@ def cmd_skills(args):
     print_banner()
     skills = get_available_skills()
     if not skills:
-        print(f"No skills installed in {SKILL_DIR} or {CUSTOM_SKILL_DIR}.")
+        print(f"No skills installed in {dsh_config.SKILL_DIR} or {dsh_config.CUSTOM_SKILL_DIR}.")
         return
 
     custom_skills = [s for s in skills if s.get("type") == "custom"]
     certified_skills = [s for s in skills if s.get("type") == "certified"]
 
     if custom_skills:
-        print(f"📂 User Custom Skills in {CUSTOM_SKILL_DIR} ({len(custom_skills)} installed):")
+        print(f"📂 User Custom Skills in {dsh_config.CUSTOM_SKILL_DIR} ({len(custom_skills)} installed):")
         for s in custom_skills:
             desc = f" - {s['description']}" if s['description'] else ""
             print(f" • {s['id']:<16} [{s['name']}]{desc}")
         print()
 
-    print(f"🛡️ Certified Design & Productivity Skills in {SKILL_DIR} ({len(certified_skills)} installed):")
+    print(f"🛡️ Certified Design & Productivity Skills in {dsh_config.SKILL_DIR} ({len(certified_skills)} installed):")
     for s in certified_skills:
         desc = f" - {s['description']}" if s['description'] else ""
         print(f" • {s['id']:<16} [{s['name']}]{desc}")
@@ -285,7 +326,7 @@ def read_skill(
     clean_name = skill_name.strip().lower()
     target_dir = None
 
-    search_dirs = [Path(CUSTOM_SKILL_DIR), Path(SKILL_DIR)]
+    search_dirs = [Path(dsh_config.CUSTOM_SKILL_DIR), Path(dsh_config.SKILL_DIR)]
     for s_dir in search_dirs:
         if not s_dir.exists():
             continue
@@ -329,6 +370,14 @@ def read_skill(
             if len(parts) >= 3:
                 body = parts[2].strip()
 
+        resolved_dir = str(target_dir)
+        for placeholder in ("{{SKILL_DIR}}", "${SKILL_DIR}", "{SKILL_DIR}"):
+            if placeholder in body:
+                body = body.replace(placeholder, resolved_dir)
+        legacy_dir = f"{dsh_config.SKILL_DIR.rstrip('/')}/{target_dir.name}"
+        if legacy_dir != resolved_dir and legacy_dir in body:
+            body = body.replace(legacy_dir, resolved_dir)
+
         # 分层载入：统一经 skill_disclosure 按需加载 references 与章节切片
         layered = build_layered_skill_body(
             target_dir.name or clean_name,
@@ -340,11 +389,18 @@ def read_skill(
         )
 
         sub_files = []
-        for p in target_dir.rglob("*"):
-            if p.is_file() and not p.name.startswith(".") and p != skill_file and "references" not in p.parts:
-                rel = p.relative_to(target_dir)
-                if len(str(rel)) < 80:
-                    sub_files.append(str(rel))
+        _ignored_parts = {"__pycache__", ".pytest_cache", "tests", "node_modules", ".git"}
+        for p in sorted(target_dir.rglob("*")):
+            if not p.is_file() or p == skill_file or p.suffix.lower() in (".pyc", ".pyo"):
+                continue
+            rel = p.relative_to(target_dir)
+            if any(part.startswith(".") or part in _ignored_parts for part in rel.parts):
+                continue
+            if "references" in rel.parts:
+                continue
+            if len(str(rel)) < 80:
+                sub_files.append(str(rel))
+        sub_files.sort(key=lambda s: (0 if s.startswith(("scripts/", "profiles/")) else 1, s))
 
         addon = ""
         if sub_files:

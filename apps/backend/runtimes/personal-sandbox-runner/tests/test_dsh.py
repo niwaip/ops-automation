@@ -522,7 +522,8 @@ class TestDshCoreModules(unittest.TestCase):
         policy = RuntimePolicy()
         self.assertEqual(policy.max_rounds, 3)
         self.assertEqual(policy.max_history_chars, 16000)
-        self.assertEqual(policy.max_tool_result_chars, 10000)
+        self.assertEqual(policy.max_tool_result_chars, 24000)
+        self.assertEqual(policy.max_active_loop_chars, 80000)
 
         # 动态轮数测试
         self.assertEqual(policy.determine_max_rounds("今天天气如何"), 2)
@@ -1656,6 +1657,27 @@ class TestDshCoreModules(unittest.TestCase):
         self.assertEqual(compacted[4]["tool_call_id"], "call_2")
         self.assertEqual(compacted[4]["content"], large_slice_2)
         self.assertGreater(len(compacted[4]["content"]), 1000)
+
+    def test_compact_active_loop_messages_respects_total_budget_threshold(self):
+        """验证当总活跃上下文未超出 max_total_chars 时，前序结构化工具回包不会被过早折叠"""
+        tool_payload_1 = '{"status":"ok","facts":[{"row_path":"2.5L 24/6/3 L/O","value":3992}]}' + (" " * 4000)
+        tool_payload_2 = '{"status":"ok","facts":[{"row_path":"2.0L 24/3/8 L/O","value":56135}]}' + (" " * 4000)
+        messages = [
+            {"role": "user", "content": "对比两款车型"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash"}}]},
+            {"role": "tool", "tool_call_id": "c1", "name": "bash", "content": tool_payload_1},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "bash"}}]},
+            {"role": "tool", "tool_call_id": "c2", "name": "bash", "content": tool_payload_2},
+        ]
+        # 预算充足（80000 > ~8200），前序 tool 回包必须原样保留
+        ContextBudget.compact_active_loop_messages(messages, min_chars_to_compact=2500, max_total_chars=80000)
+        self.assertEqual(messages[2]["content"], tool_payload_1)
+        self.assertEqual(messages[4]["content"], tool_payload_2)
+
+        # 预算收紧至 6000 时，仅折叠最早的 tool_payload_1，且文案明确禁止编造
+        ContextBudget.compact_active_loop_messages(messages, min_chars_to_compact=2500, max_total_chars=6000)
+        self.assertIn("严禁凭记忆估算或编造", messages[2]["content"])
+        self.assertEqual(messages[4]["content"], tool_payload_2)
 
 
 if __name__ == "__main__":
