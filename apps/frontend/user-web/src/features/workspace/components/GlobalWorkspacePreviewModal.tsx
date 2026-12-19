@@ -140,6 +140,13 @@ export const GlobalWorkspacePreviewModal: React.FC = () => {
       loading={isLoading}
       node={node}
       previewData={previewData}
+      onNavigateNode={(target) =>
+        void handleOpen({
+          fileId: target.id,
+          workspaceId: target.workspaceId,
+          fileName: target.name,
+        })
+      }
       onClose={() => setIsOpen(false)}
       onDownload={handleDownload}
     />

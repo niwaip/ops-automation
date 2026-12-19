@@ -1,7 +1,7 @@
 # Carbone Engine Dockerfile
 # Optimized with LibreOffice pre-installed to avoid runtime installation overhead
 
-FROM node:22-bookworm
+FROM node:22-bookworm-slim
 
 ARG APT_MIRROR=mirrors.aliyun.com
 
@@ -17,14 +17,16 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
       fi; \
     fi
 
-# Install LibreOffice with retries because Debian mirrors can close long downloads.
+# Install headless LibreOffice with retries because Debian mirrors can close long downloads.
 RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 update \
     && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 install -y --fix-missing --no-install-recommends \
-    libreoffice-writer \
-    libreoffice-calc \
-    libreoffice-impress \
+    libreoffice-writer-nogui \
+    libreoffice-calc-nogui \
+    libreoffice-impress-nogui \
     fonts-noto-cjk \
     curl \
+    ca-certificates \
+    openssl \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

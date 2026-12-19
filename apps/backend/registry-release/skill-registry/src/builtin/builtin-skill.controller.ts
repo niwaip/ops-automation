@@ -10,6 +10,7 @@ import {
   Param,
   ForbiddenException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { Request, Response } from 'express';
 import { IsString, IsOptional, IsArray, IsIn } from 'class-validator';
 import { Public } from '@ops/identity-access';
@@ -66,7 +67,15 @@ export class BuiltinSkillController {
       req.headers['x-internal-secret'] ||
       req.headers['x-internal-token'] ||
       req.headers['x-internal-auth'];
-    return hasUser || reqSecret === internalSecret;
+    if (hasUser) {
+      return true;
+    }
+    if (typeof reqSecret !== 'string' || !reqSecret) {
+      return false;
+    }
+    const provBuf = Buffer.from(reqSecret);
+    const expBuf = Buffer.from(internalSecret);
+    return provBuf.length === expBuf.length && crypto.timingSafeEqual(provBuf, expBuf);
   }
 
   @Post('verify-and-activate')

@@ -51,16 +51,25 @@ export class UserSandboxDispatcherService {
       process.env.SESSION_BROKER_URL || `http://${host}:${port}`;
   }
 
+  private sanitizeUserId(userId: string): string {
+    const trimmed = String(userId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(trimmed)) {
+      throw new BadRequestException('Invalid userId');
+    }
+    return trimmed;
+  }
+
   private getWorkspaceDir(userId: string): string {
+    const safeUserId = this.sanitizeUserId(userId);
     const candidateRoots = [
-      path.join('/workspace/data/users', userId, 'workspace'),
-      path.join(process.cwd(), 'data/users', userId, 'workspace'),
-      path.resolve(__dirname, '../../../../../../../data/users', userId, 'workspace'),
+      path.join('/workspace/data/users', safeUserId, 'workspace'),
+      path.join(process.cwd(), 'data/users', safeUserId, 'workspace'),
+      path.resolve(__dirname, '../../../../../../../data/users', safeUserId, 'workspace'),
     ];
     for (const dir of candidateRoots) {
       if (fs.existsSync(dir)) return dir;
     }
-    const target = candidateRoots[0] || path.join(process.cwd(), 'data/users', userId, 'workspace');
+    const target = candidateRoots[0] || path.join(process.cwd(), 'data/users', safeUserId, 'workspace');
     try {
       fs.mkdirSync(target, { recursive: true });
     } catch {
@@ -88,10 +97,20 @@ export class UserSandboxDispatcherService {
     if (files && files.length > 0) {
       try {
         for (const file of files as any[]) {
-          const fileName = typeof file === 'string' ? path.basename(file) : file?.fileName;
-          if (!fileName) continue;
-          const sessionDestPath = path.join(sessionDir, fileName);
-          const rootDestPath = path.join(userWorkspaceDir, fileName);
+          const rawFileName = typeof file === 'string' ? file : file?.fileName;
+          const fileName = typeof rawFileName === 'string' ? path.basename(rawFileName.trim()) : '';
+          if (!fileName || fileName === '.' || fileName === '..') continue;
+          const resolvedSessionDir = path.resolve(sessionDir);
+          const resolvedWorkspaceDir = path.resolve(userWorkspaceDir);
+          const sessionDestPath = path.resolve(resolvedSessionDir, fileName);
+          const rootDestPath = path.resolve(resolvedWorkspaceDir, fileName);
+          if (
+            !sessionDestPath.startsWith(`${resolvedSessionDir}${path.sep}`) ||
+            !rootDestPath.startsWith(`${resolvedWorkspaceDir}${path.sep}`)
+          ) {
+            this.logger.warn(`Rejected unsafe sandbox fileName: [${rawFileName}]`);
+            continue;
+          }
           const filePath = typeof file === 'string' ? file : file?.filePath;
 
           let fileWritten = false;
@@ -255,7 +274,7 @@ export class UserSandboxDispatcherService {
         if (activeExec.abortController) {
           activeExec.abortController.abort();
         }
-        const res = await fetch(`${this.sessionBrokerUrl}/user-sandboxes/${effectiveUserId}/stop-exec`, {
+        const res = await fetch(`${this.sessionBrokerUrl}/user-sandboxes/${encodeURIComponent(effectiveUserId)}/stop-exec`, {
           method: 'POST',
           headers: getInternalServiceHeaders(),
           body: JSON.stringify({ sessionId, executionId }),
@@ -286,7 +305,7 @@ export class UserSandboxDispatcherService {
     }
     try {
       this.logger.log(`Stopping personal sandbox execution for user [${effectiveUserId}]...`);
-      const res = await fetch(`${this.sessionBrokerUrl}/user-sandboxes/${effectiveUserId}/stop-exec`, {
+      const res = await fetch(`${this.sessionBrokerUrl}/user-sandboxes/${encodeURIComponent(effectiveUserId)}/stop-exec`, {
         method: 'POST',
         headers: getInternalServiceHeaders(),
       });
@@ -307,10 +326,16 @@ export class UserSandboxDispatcherService {
     abortSignal?: AbortSignal
   ): Promise<boolean> {
     emit = createSandboxAnswerEmitter(emit);
-    const effectiveUserId = (body.userId || userId || '').trim();
+    const effectiveUserId = (userId || '').trim();
     if (!effectiveUserId) {
       throw new BadRequestException('userId 不能为空');
     }
+    if (body.userId && body.userId.trim() && body.userId.trim() !== effectiveUserId) {
+      this.logger.warn(
+        `Ignored mismatched body.userId [${body.userId}] for authenticated user [${effectiveUserId}]`
+      );
+    }
+    this.sanitizeUserId(effectiveUserId);
     const sessionId = body.sessionId || 'default';
 
     // 纵深防御：个人模式下禁止调用工作模式专属的 Slash 技能

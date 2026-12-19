@@ -107,6 +107,7 @@ export function AppRoutes() {
               <Route path="/published-skills" element={<PublishedSkillListPage />} />
               <Route path="/workspaces" element={<WorkspacePage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/setting" element={<Navigate to="/settings" replace />} />
               <Route path="/im-channels" element={<Navigate to="/settings?tab=im" replace />} />
               <Route path="/email-settings" element={<Navigate to="/settings?tab=email" replace />} />
               <Route path="/notifications" element={<NotificationsPage />} />

@@ -4,7 +4,7 @@
 services:
   carbone-api:
     build:
-      context: ../carbone-official
+      context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/carbone-official
       dockerfile: Dockerfile.community
     container_name: carbone-api
     ports:
@@ -12,7 +12,7 @@ services:
       - "${HOST_BIND_IP:-127.0.0.1}:3443:3443"
     volumes:
       - carbone_api_templates:/app/templates
-      - ../office-addin/runtime-certs:/app/certs:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/office-addin/runtime-certs:/app/certs:ro
     environment:
       - CARBONE_API_PORT=3100
       - CARBONE_API_HTTPS_PORT=3443
@@ -43,7 +43,7 @@ services:
     volumes:
       - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/apps/office-addin:/app
       - /app/node_modules
-      - ../office-addin/runtime-certs:/app/certs:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/office-addin/runtime-certs:/app/certs:ro
     environment:
       - VITE_ADDIN_BASE_URL=https://${OFFICE_ADDIN_PUBLIC_HOST:-localhost}:${OFFICE_ADDIN_PORT:-3000}
       - VITE_API_URL=https://${CARBONE_API_PUBLIC_HOST:-localhost}:${CARBONE_API_HTTPS_PORT:-3443}

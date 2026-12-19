@@ -6,7 +6,7 @@
 services:
   carbone-engine:
     build:
-      context: ../..
+      context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
       dockerfile: docker/carbone-engine/Dockerfile
     container_name: carbone-engine
     working_dir: /workspace/apps/backend/capabilities/document-domain
@@ -65,12 +65,6 @@ services:
       - ops-network
     profiles:
       - dev
-
-volumes:
-  carbone_templates:
-    driver: local
-  carbone_outputs:
-    driver: local
 
 networks:
   ops-network:

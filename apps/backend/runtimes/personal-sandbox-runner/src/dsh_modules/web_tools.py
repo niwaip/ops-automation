@@ -67,8 +67,8 @@ WMO_WEATHER_CODES = {
 }
 
 
-def fetch_weather(query_or_city: str, deadline: Optional[float] = None) -> str:
-    """Fetches high-accuracy real-time weather and 7-day forecast via structured weather API"""
+def fetch_weather_detailed(query_or_city: str, deadline: Optional[float] = None) -> Tuple[str, str, bool]:
+    """Fetches structured real-time weather and 7-day forecast; returns ``(text, resolved_city, ok)``."""
     target = None
     found_city = None
     clean_input = (query_or_city or "").strip()
@@ -189,8 +189,18 @@ def fetch_weather(query_or_city: str, deadline: Optional[float] = None) -> str:
             )
 
     if len(lines) <= 1:
-        return f"查询 {found_city} 气象数据暂无响应，请尝试调用 web_search 检索实时天气预报。"
-    return "\n".join(lines)
+        return (
+            f"查询 {found_city} 气象数据暂无响应，请尝试调用 web_search 检索实时天气预报。",
+            found_city,
+            False,
+        )
+    return "\n".join(lines), found_city, True
+
+
+def fetch_weather(query_or_city: str, deadline: Optional[float] = None) -> str:
+    """Fetches high-accuracy real-time weather and 7-day forecast via structured weather API"""
+    text, _, _ = fetch_weather_detailed(query_or_city, deadline=deadline)
+    return text
 
 
 from .web_ssrf import (
@@ -207,7 +217,24 @@ from .web_ssrf import (
 )
 from .web_classifier import classify_web_page, WebOutcome, PageClassificationResult
 from .browser_runtime import get_browser_driver, default_auth_vault, html_to_clean_markdown
+from .runtime_policy import RuntimePolicy
 from .tool_result import ToolResult
+from .web_content_cleaner import (
+    clean_html_to_structured_text,
+    clean_markdown_noise,
+    truncate_content_with_notice,
+)
+
+
+def resolve_fetch_page_max_chars(max_chars: Optional[int] = None) -> int:
+    """Resolves fetch_page character budget from RuntimePolicy and caller constraint."""
+    policy_limit = RuntimePolicy.from_env().max_fetch_page_chars
+    if max_chars is None:
+        return policy_limit
+    explicit = max(1, int(max_chars))
+    if os.environ.get("DSH_FETCH_PAGE_MAX_CHARS", "").strip().isdigit():
+        return min(explicit, policy_limit)
+    return explicit
 
 
 def _parse_html_articles(raw_html: str, target_url: str) -> Optional[str]:
@@ -232,32 +259,20 @@ def _parse_html_articles(raw_html: str, target_url: str) -> Optional[str]:
     return None
 
 
+def _parse_html_main_detailed(raw_html: str, target_url: str, max_chars: int) -> Tuple[Optional[str], bool, int]:
+    """针对常规正文提取 (<main> 优先，回退 <body>)，准确剥离嵌套导航噪音并做受控截断。"""
+    result = clean_html_to_structured_text(raw_html)
+    if len(result) <= 50:
+        return None, False, len(result)
+    raw_len = len(result)
+    body, was_truncated = truncate_content_with_notice(result, max_chars, label="网页解析")
+    return f"【网页内容解析 ({target_url})】:\n" + body, was_truncated, raw_len
+
+
 def _parse_html_main(raw_html: str, target_url: str, max_chars: int) -> Optional[str]:
     """针对常规正文提取 (<main> 或 <body>) 并清洗格式"""
-    main_m = re.search(r'<(?:main|body)\b[^>]*>(.*?)</(?:main|body)>', raw_html, re.DOTALL | re.I)
-    content = main_m.group(1) if main_m else raw_html
-
-    clean = re.sub(r'<(?:script|style|svg|noscript|nav|header|footer|aside|template)[^>]*>.*?</(?:script|style|svg|noscript|nav|header|footer|aside|template)>', '', content, flags=re.DOTALL | re.I)
-    clean = re.sub(r'<!--.*?-->', '', clean, flags=re.DOTALL)
-    clean = re.sub(r'<h[1-6][^>]*>(.*?)</h[1-6]>', r'\n\n### \1\n', clean, flags=re.I)
-    clean = re.sub(r'<a[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', r'[\2](\1)', clean, flags=re.I)
-    clean = re.sub(r'<li[^>]*>(.*?)</li>', r'\n- \1', clean, flags=re.I)
-    clean = re.sub(r'<p[^>]*>(.*?)</p>', r'\n\n\1\n', clean, flags=re.I)
-    clean = re.sub(r'<br\s*/?>', '\n', clean, flags=re.I)
-    clean = re.sub(r'<[^>]+>', ' ', clean)
-    clean = html.unescape(clean)
-    lines = [line.strip() for line in clean.splitlines() if line.strip()]
-    result = "\n".join(lines)
-    if len(result) <= 50:
-        return None
-
-    if len(result) > max_chars:
-        hint = (
-            f"\n\n[⚠️ 网页长文本截断提醒]: 网页解析总长 {len(result)} 字符，已展示前 {max_chars} 字符。"
-            f"\n💡 [通用建议]: 如需获取网页特定段落或深入信息，请结合页面核心关键词重新调用 web_search 精准检索相关主题]"
-        )
-        return f"【网页内容解析 ({target_url})】:\n" + result[:max_chars] + hint
-    return f"【网页内容解析 ({target_url})】:\n" + result
+    content, _, _ = _parse_html_main_detailed(raw_html, target_url, max_chars)
+    return content
 
 
 def _fetch_jina_fallback(
@@ -304,15 +319,9 @@ def _fetch_jina_fallback(
             with opener.open(req, timeout=to) as resp:
                 text = _read_limited_response(resp)
             assert_not_timed_out(deadline, "webpage fetch fallback")
-            cleaned_md = re.sub(r'(?:\[[^\]\n]{1,30}\]\([^\)]+\)\s*){5,}', '\n', text)
+            cleaned_md = clean_markdown_noise(text)
             if cleaned_md and len(cleaned_md.strip()) > 50:
-                content = cleaned_md.strip()
-                if len(content) > max_chars:
-                    hint = (
-                        f"\n\n[⚠️ 网页长文本截断提醒]: 网页 Markdown 总长 {len(content)} 字符，已展示前 {max_chars} 字符。"
-                        f"\n💡 [通用建议]: 如需查看特定章节，请结合具体关键词检索]"
-                    )
-                    return content[:max_chars] + hint, None, None
+                content, _ = truncate_content_with_notice(cleaned_md.strip(), max_chars, label="网页 Markdown")
                 return content, None, None
             return None, None, "Jina Reader 返回正文过短或为空"
         except urllib.error.HTTPError as http_err:
@@ -383,12 +392,10 @@ def _fetch_firecrawl_scrape_fallback(
             data = json.loads(_read_limited_response(resp))
         assert_not_timed_out(deadline, "firecrawl scrape fallback")
         if data.get("success") and data.get("data", {}).get("markdown"):
-            md = data["data"]["markdown"].strip()
+            md = clean_markdown_noise(data["data"]["markdown"])
             if len(md) > 50:
-                if len(md) > max_chars:
-                    hint = f"\n\n[⚠️ 网页长文本截断提醒]: 网页 Markdown 总长 {len(md)} 字符，已展示前 {max_chars} 字符。"
-                    return md[:max_chars] + hint, None
-                return md, None
+                content, _ = truncate_content_with_notice(md, max_chars, label="网页 Markdown")
+                return content, None
         err_msg = data.get("error") or "Firecrawl 未返回有效正文"
         return None, f"Firecrawl 抓取失败 ({target_url}): {err_msg}"
     except TimeoutError as timeout_err:
@@ -401,7 +408,7 @@ def _fetch_firecrawl_scrape_fallback(
 
 def fetch_page_detailed(
     url: str,
-    max_chars: int = 35000,
+    max_chars: Optional[int] = None,
     deadline: Optional[float] = None,
     auth_domain: Optional[str] = None
 ) -> ToolResult:
@@ -415,9 +422,7 @@ def fetch_page_detailed(
     if not target_url.startswith(("http://", "https://")):
         target_url = f"https://{target_url}"
 
-    env_limit = os.environ.get("DSH_FETCH_PAGE_MAX_CHARS")
-    if env_limit and env_limit.isdigit():
-        max_chars = int(env_limit)
+    effective_max_chars = resolve_fetch_page_max_chars(max_chars)
 
     provenance = {
         "requested_url": url,
@@ -459,11 +464,17 @@ def fetch_page_detailed(
             with opener_gh.open(req_gh, timeout=to_gh) as resp_gh:
                 raw_text = _read_limited_response(resp_gh)
                 if raw_text and len(raw_text.strip()) > 30:
+                    cleaned_raw = clean_markdown_noise(raw_text)
+                    clean_md, was_truncated = truncate_content_with_notice(
+                        cleaned_raw, effective_max_chars, label="网页 Markdown"
+                    )
                     provenance["backend"] = "raw_github"
                     provenance["target_url"] = gh_raw_url
                     provenance["outcome"] = WebOutcome.VALID_CONTENT.value
+                    provenance["truncated"] = was_truncated
+                    provenance["raw_chars"] = len(raw_text)
+                    provenance["cleaned_chars"] = len(cleaned_raw)
                     provenance["latency_ms"] = round((time.monotonic() - start_time) * 1000, 2)
-                    clean_md = raw_text.strip()[:max_chars]
                     return ToolResult.success(
                         data={"url": target_url, "content": clean_md, "raw_url": gh_raw_url},
                         text=clean_md,
@@ -509,7 +520,12 @@ def fetch_page_detailed(
     # 4. 解析正文并由分类器做深度语义诊断
     candidate_summary = None
     if raw_html:
-        candidate_summary = _parse_html_articles(raw_html, target_url) or _parse_html_main(raw_html, target_url, max_chars)
+        candidate_summary = _parse_html_articles(raw_html, target_url)
+        if not candidate_summary:
+            candidate_summary, was_truncated, raw_len = _parse_html_main_detailed(raw_html, target_url, effective_max_chars)
+            if candidate_summary:
+                provenance["truncated"] = was_truncated
+                provenance["raw_chars"] = raw_len
 
     classification = classify_web_page(
         raw_html=raw_html,
@@ -569,10 +585,16 @@ def fetch_page_detailed(
                     parsed_markdown=clean_auth_md
                 )
                 if post_classification.outcome == WebOutcome.VALID_CONTENT:
+                    cleaned_auth_md = clean_markdown_noise(clean_auth_md)
+                    body_md, was_truncated = truncate_content_with_notice(
+                        cleaned_auth_md, effective_max_chars, label="网页 Markdown"
+                    )
                     provenance["backend"] = "headless_browser"
                     provenance["outcome"] = "rendered_valid_content"
+                    provenance["truncated"] = was_truncated
+                    provenance["raw_chars"] = len(clean_auth_md)
                     provenance["latency_ms"] = round((time.monotonic() - start_time) * 1000, 2)
-                    formatted = f"【网页内容解析 (无头浏览器渲染 - {target_url})】:\n" + clean_auth_md[:max_chars]
+                    formatted = f"【网页内容解析 (无头浏览器渲染 - {target_url})】:\n" + body_md
                     return ToolResult.success(
                         data={"url": target_url, "content": formatted},
                         text=formatted,
@@ -599,10 +621,11 @@ def fetch_page_detailed(
         has_jina_key = bool(os.environ.get("JINA_API_KEY", "").strip())
         jina_default_budget = 10.0 if has_jina_key else 7.0
         to_jina = check_deadline(deadline, default_timeout=jina_default_budget)
-        jina_content, jina_err = _fetch_jina_fallback(target_url, max_chars, to_jina, deadline, auth_state=auth_state)
+        jina_content, jina_err = _fetch_jina_fallback(target_url, effective_max_chars, to_jina, deadline, auth_state=auth_state)
         if jina_content:
             provenance["backend"] = "jina_fallback"
             provenance["outcome"] = "jina_fallback_success"
+            provenance["truncated"] = "网页长文本截断提醒" in jina_content
             provenance["latency_ms"] = round((time.monotonic() - start_time) * 1000, 2)
             return ToolResult.success(
                 data={"url": target_url, "content": jina_content},
@@ -616,10 +639,11 @@ def fetch_page_detailed(
     firecrawl_err = None
     if default_auth_vault.assert_safe_for_external_fallback(target_url, auth_state=auth_state) and os.environ.get("FIRECRAWL_API_KEY", "").strip():
         to_fc = check_deadline(deadline, default_timeout=10.0)
-        fc_content, firecrawl_err = _fetch_firecrawl_scrape_fallback(target_url, max_chars, to_fc, deadline, auth_state=auth_state)
+        fc_content, firecrawl_err = _fetch_firecrawl_scrape_fallback(target_url, effective_max_chars, to_fc, deadline, auth_state=auth_state)
         if fc_content:
             provenance["backend"] = "firecrawl_scrape_fallback"
             provenance["outcome"] = "firecrawl_scrape_success"
+            provenance["truncated"] = "网页长文本截断提醒" in fc_content
             provenance["latency_ms"] = round((time.monotonic() - start_time) * 1000, 2)
             return ToolResult.success(
                 data={"url": target_url, "content": fc_content},
@@ -646,10 +670,16 @@ def fetch_page_detailed(
                 parsed_markdown=clean_rendered_md
             )
             if post_classification.outcome == WebOutcome.VALID_CONTENT:
+                cleaned_rendered_md = clean_markdown_noise(clean_rendered_md)
+                body_md, was_truncated = truncate_content_with_notice(
+                    cleaned_rendered_md, effective_max_chars, label="网页 Markdown"
+                )
                 provenance["backend"] = "headless_browser_fallback"
                 provenance["outcome"] = "rendered_valid_content"
+                provenance["truncated"] = was_truncated
+                provenance["raw_chars"] = len(clean_rendered_md)
                 provenance["latency_ms"] = round((time.monotonic() - start_time) * 1000, 2)
-                formatted = f"【网页内容解析 (本地无头浏览器兜底 - {target_url})】:\n" + clean_rendered_md[:max_chars]
+                formatted = f"【网页内容解析 (本地无头浏览器兜底 - {target_url})】:\n" + body_md
                 return ToolResult.success(
                     data={"url": target_url, "content": formatted},
                     text=formatted,
@@ -678,7 +708,7 @@ def fetch_page_detailed(
     )
 
 
-def fetch_page(url: str, max_chars: int = 35000, deadline: Optional[float] = None) -> str:
+def fetch_page(url: str, max_chars: Optional[int] = None, deadline: Optional[float] = None) -> str:
     """Universal webpage reader: extracts clean structured text, articles and links from any live URL"""
     detailed = fetch_page_detailed(url=url, max_chars=max_chars, deadline=deadline)
     return detailed.render_text()
@@ -788,14 +818,19 @@ def decompose_search_queries(query: str, max_queries: int = 3) -> list[str]:
     return build_search_queries(normalize_search_query(query).strip(), max_queries)
 
 
-def perform_multi_web_search(
+def perform_multi_web_search_detailed(
     query: str,
     max_queries: int = 3,
     max_results_per_query: int = 5,
     max_chars: int = 12_000,
     deadline: Optional[float] = None,
-) -> str:
-    """Runs bounded diversified searches and returns a deduplicated evidence bundle."""
+) -> ToolResult:
+    """
+    Runs bounded diversified searches and returns a structured ``ToolResult``
+    whose ``provenance`` records the actual provider tool, canonical params,
+    and whether the result is a self-contained structured vertical source
+    (so downstream coverage checks never need keyword/regex guessing).
+    """
     clean_q = normalize_search_query(query)
 
     # 1. 垂直社交与实时榜单优先于通用搜索和气象源
@@ -819,16 +854,36 @@ def perform_multi_web_search(
             use_platform=False,
         )
         if vertical_result:
-            return vertical_result[:max_chars]
+            text = vertical_result[:max_chars]
+            return ToolResult.success(
+                data=text,
+                text=text,
+                provenance={
+                    "tool": "web_search",
+                    "params": {"query": query},
+                    "phase": "prefetch",
+                    "structured_vertical": True,
+                },
+            )
 
     # 2. 针对纯气象意图调用高精度结构化气象源（排除社交热搜/榜单等非气象查询）
     if (
         re.search(r'(天气|预报|气温|下雨|晴天|降雨|温度|weather|forecast)', clean_q, re.I)
         and not re.search(r'(?:微博|weibo|热搜|热点|热榜|榜单|排行|热门|b站|bilibili)', clean_q, re.I)
     ):
-        weather_res = fetch_weather(clean_q, deadline=deadline)
-        if "实时权威气象与多日预报" in weather_res:
-            return weather_res[:max_chars]
+        weather_text, resolved_city, ok = fetch_weather_detailed(clean_q, deadline=deadline)
+        if ok:
+            text = weather_text[:max_chars]
+            return ToolResult.success(
+                data=text,
+                text=text,
+                provenance={
+                    "tool": "weather",
+                    "params": {"city": resolved_city},
+                    "phase": "prefetch",
+                    "structured_vertical": True,
+                },
+            )
 
     query_plan = decompose_search_queries(query, max_queries=max_queries)
     freshness = extract_query_freshness(query)
@@ -844,7 +899,17 @@ def perform_multi_web_search(
         deadline=deadline,
     )
     if platform_result:
-        return platform_result[:max_chars]
+        text = platform_result[:max_chars]
+        return ToolResult.success(
+            data=text,
+            text=text,
+            provenance={
+                "tool": "web_search",
+                "params": {"query": query},
+                "phase": "prefetch",
+                "structured_vertical": False,
+            },
+        )
 
     # Keep no-key organic search as a resilient fallback when the managed gateway is unavailable.
     sections = []
@@ -903,7 +968,34 @@ def perform_multi_web_search(
         '说明：单次空结果不代表目标不存在；回答应综合多路证据，并优先采用官方文档、官方仓库和发布记录。\n\n'
         + '\n\n'.join(sections)
     )
-    return bundle[:max_chars]
+    text = bundle[:max_chars]
+    return ToolResult.success(
+        data=text,
+        text=text,
+        provenance={
+            "tool": "web_search",
+            "params": {"query": query},
+            "phase": "prefetch",
+            "structured_vertical": False,
+        },
+    )
+
+
+def perform_multi_web_search(
+    query: str,
+    max_queries: int = 3,
+    max_results_per_query: int = 5,
+    max_chars: int = 12_000,
+    deadline: Optional[float] = None,
+) -> str:
+    """Runs bounded diversified searches and returns a deduplicated evidence bundle."""
+    return perform_multi_web_search_detailed(
+        query=query,
+        max_queries=max_queries,
+        max_results_per_query=max_results_per_query,
+        max_chars=max_chars,
+        deadline=deadline,
+    ).render_text()
 
 
 def is_enrichable_content_url(url: str) -> bool:
@@ -1040,10 +1132,15 @@ def perform_web_search(
     freshness: Optional[str] = None,
     deadline: Optional[float] = None,
     use_platform: bool = True,
+    structured: bool = False,
 ) -> str:
-    """Multi-source organic web search and weather query with optional freshness filtering (day/week/month/year)"""
+    """Multi-source organic web search and weather query with optional freshness filtering (day/week/month/year).
+
+    When ``structured=True`` (tool calls emitted by the model), the query is preserved verbatim
+    without conversational regex stripping so terms like ``对比`` or trailing years are never dropped.
+    """
     effective_freshness = freshness or extract_query_freshness(query)
-    clean_q = normalize_search_query(query)
+    clean_q = query.strip() if structured else normalize_search_query(query)
 
     # 1. 针对天气意图优先调用高精度结构化气象源
     if re.search(r'(天气|预报|气温|下雨|晴天|降雨|温度|weather|forecast)', clean_q, re.I):
@@ -1172,7 +1269,7 @@ def perform_web_search(
             pass
 
     # 5. 通用必应搜索（含口语停用词归一化与结构化标题/链接提取）
-    norm_q = normalize_search_query(clean_q)
+    norm_q = clean_q if structured else normalize_search_query(clean_q)
     to_bing = check_deadline(deadline, default_timeout=10.0)
     results = []
     discard_re = re.compile(r'windows.*?(帮助|支持|客户端)|无法正常浏览.*?浏览器版本过低|人机身份验证|enable cookies|captcha|microsoft support', re.I)

@@ -1,5 +1,6 @@
-import { Body,Controller,Post,Res } from '@nestjs/common';
-import { ApiOperation,ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Post, Res } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Roles } from '@ops/identity-access';
 import { ActivityService } from '../temporal-activity.service';
 import {
 ActivityFormData
@@ -7,6 +8,7 @@ ActivityFormData
 import { ActivityExecutionService } from './temporal-activity-execution.service';
 
 @ApiTags('Activities')
+@Roles('admin')
 @Controller('activities')
 export class ActivityRuntimeController {
   constructor(

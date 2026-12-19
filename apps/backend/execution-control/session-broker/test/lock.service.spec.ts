@@ -143,4 +143,49 @@ describe('LockService', () => {
       expect(redisService.del).toHaveBeenCalledWith('lock:sandbox:exec:user-123');
     });
   });
+
+  describe('acquireSandboxSessionLock', () => {
+    it('acquires per-session lock and active slot immediately', async () => {
+      redisService.eval.mockResolvedValue(1);
+
+      const result = await service.acquireSandboxSessionLock('User-1', 'wechat:s1', 420, 0, 3);
+
+      expect(result.success).toBe(true);
+      expect(result.token).toBeTruthy();
+      expect(redisService.eval).toHaveBeenCalledWith(
+        expect.any(String),
+        ['lock:sandbox:session:user-1:wechat_s1', 'lock:sandbox:active:user-1'],
+        [result.token, '420', '3', expect.any(String)]
+      );
+    });
+
+    it('reports session_busy when the same session is already executing', async () => {
+      redisService.eval.mockResolvedValue(-1);
+
+      const result = await service.acquireSandboxSessionLock('user-1', 's1', 420, 0, 3);
+
+      expect(result.success).toBe(false);
+      expect(result.conflictReason).toBe('session_busy');
+    });
+
+    it('reports user_concurrency_limit when per-user active slot cap is reached', async () => {
+      redisService.eval.mockResolvedValue(0);
+
+      const result = await service.acquireSandboxSessionLock('user-1', 's4', 420, 0, 3);
+
+      expect(result.success).toBe(false);
+      expect(result.conflictReason).toBe('user_concurrency_limit');
+    });
+
+    it('extends, releases, and counts active session slots cleanly', async () => {
+      redisService.eval
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+
+      expect(await service.extendSandboxSessionLock('user-1', 's1', 'tok-1', 420)).toBe(true);
+      expect(await service.releaseSandboxSessionLock('user-1', 's1', 'tok-1')).toBe(true);
+      expect(await service.hasActiveSandboxSessions('user-1')).toBe(true);
+    });
+  });
 });

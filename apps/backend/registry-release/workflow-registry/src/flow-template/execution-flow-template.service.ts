@@ -174,18 +174,24 @@ export class ExecutionFlowTemplateService implements OnModuleInit {
       ];
     }
 
+    const safeLimit = Math.min(Math.max(Number(options?.limit) || 50, 1), 100);
+    const safeOffset = Math.max(Number(options?.offset) || 0, 0);
+    const { clause, params } = this.buildWhereClause(where);
+
     const [templates, total] = await Promise.all([
       this.prisma.$queryRawUnsafe<any[]>(
         `SELECT id, name, description, goal, expected_result as "expectedResult", params_schema as "paramsSchema", category, steps, execution_flow_keys as "executionFlowKeys", validation, usage_count as "usageCount", is_public as "isPublic", created_by as "createdBy", is_active as "isActive", created_at as "createdAt", updated_at as "updatedAt"
          FROM execution_flow_templates
-         WHERE ${this.buildWhereClause(where)}
+         WHERE ${clause}
          ORDER BY usage_count DESC, created_at DESC
-         LIMIT $1 OFFSET $2`,
-        options?.limit || 50,
-        options?.offset || 0
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        ...params,
+        safeLimit,
+        safeOffset
       ),
       this.prisma.$queryRawUnsafe<{ count: bigint }[]>(
-        `SELECT COUNT(*) as count FROM execution_flow_templates WHERE ${this.buildWhereClause(where)}`
+        `SELECT COUNT(*) as count FROM execution_flow_templates WHERE ${clause}`,
+        ...params
       ),
     ]);
 
@@ -198,28 +204,47 @@ export class ExecutionFlowTemplateService implements OnModuleInit {
     };
   }
 
-  private buildWhereClause(where: any): string {
+  private static readonly SEARCHABLE_FIELDS = new Set(['name', 'description', 'goal']);
+
+  private buildWhereClause(where: any): { clause: string; params: any[] } {
     const conditions: string[] = [];
+    const params: any[] = [];
 
-    if (where.category) {
-      conditions.push(`category = '${where.category}'`);
+    if (typeof where.category === 'string' && where.category.trim()) {
+      params.push(where.category);
+      conditions.push(`category = $${params.length}`);
     }
-    if (where.isPublic !== undefined) {
-      conditions.push(`is_public = ${where.isPublic}`);
+    if (typeof where.isPublic === 'boolean') {
+      params.push(where.isPublic);
+      conditions.push(`is_public = $${params.length}`);
     }
-    if (where.isActive !== undefined) {
-      conditions.push(`is_active = ${where.isActive}`);
+    if (typeof where.isActive === 'boolean') {
+      params.push(where.isActive);
+      conditions.push(`is_active = $${params.length}`);
     }
-    if (where.OR) {
-      const orConditions = where.OR.map((c: any) => {
+    if (Array.isArray(where.OR)) {
+      const orConditions: string[] = [];
+      for (const c of where.OR) {
+        if (!c || typeof c !== 'object') continue;
         const field = Object.keys(c)[0];
-        const value = c[field].contains;
-        return `${field} ILIKE '%${value}%'`;
-      }).join(' OR ');
-      conditions.push(`(${orConditions})`);
+        if (!field || !ExecutionFlowTemplateService.SEARCHABLE_FIELDS.has(field)) {
+          continue;
+        }
+        const value = c[field]?.contains;
+        if (typeof value === 'string' && value.length > 0) {
+          params.push(`%${value}%`);
+          orConditions.push(`${field} ILIKE $${params.length}`);
+        }
+      }
+      if (orConditions.length > 0) {
+        conditions.push(`(${orConditions.join(' OR ')})`);
+      }
     }
 
-    return conditions.length > 0 ? conditions.join(' AND ') : '1=1';
+    return {
+      clause: conditions.length > 0 ? conditions.join(' AND ') : '1=1',
+      params,
+    };
   }
 
   /**

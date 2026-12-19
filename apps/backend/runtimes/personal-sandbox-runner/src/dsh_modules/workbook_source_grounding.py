@@ -5,8 +5,10 @@ do not contain fabricated numbers or mismatched source cell bindings when derive
 from session source workbooks.
 """
 
+import ast
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
+import operator
 import os
 from pathlib import Path
 import re
@@ -329,26 +331,18 @@ class _SourceWorkbookTruth:
         if "NaN" in resolved_expr:
             return None
 
-        # 3. Wrap remaining standalone numbers in Decimal('...') outside Decimal('...')
-        token_re = re.compile(r"Decimal\('[^']*'\)|([A-Za-z_]+)|(\d+(?:\.\d+)?)")
-
-        def _wrap_tokens(m: re.Match) -> str:
-            if m.group(1):
-                fn = m.group(1).upper()
-                if fn in {"SUM", "AVERAGE", "AVG", "MIN", "MAX", "ABS", "ROUND"}:
-                    return fn
-                return "INVALID"
-            if m.group(2):
-                return f"Decimal('{m.group(2)}')"
-            return m.group(0)
-
-        safe_expr = token_re.sub(_wrap_tokens, resolved_expr)
-        if "INVALID" in safe_expr:
-            return None
-
-        env = {
-            "__builtins__": None,
-            "Decimal": Decimal,
+        # 3. Safely evaluate arithmetic expression via AST whitelist (blocks ** DoS & arbitrary calls)
+        allowed_bin_ops = {
+            ast.Add: operator.add,
+            ast.Sub: operator.sub,
+            ast.Mult: operator.mul,
+            ast.Div: operator.truediv,
+        }
+        allowed_unary_ops = {
+            ast.UAdd: operator.pos,
+            ast.USub: operator.neg,
+        }
+        allowed_funcs = {
             "SUM": lambda *args: sum(args, Decimal(0)),
             "AVERAGE": lambda *args: (sum(args, Decimal(0)) / Decimal(len(args))) if args else Decimal(0),
             "AVG": lambda *args: (sum(args, Decimal(0)) / Decimal(len(args))) if args else Decimal(0),
@@ -357,8 +351,29 @@ class _SourceWorkbookTruth:
             "ABS": abs,
             "ROUND": lambda val, n=0: round(val, int(n)),
         }
+
+        def _eval_node(node: ast.AST) -> Decimal:
+            if isinstance(node, ast.Expression):
+                return _eval_node(node.body)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return Decimal(str(node.value))
+            if isinstance(node, ast.UnaryOp) and type(node.op) in allowed_unary_ops:
+                return allowed_unary_ops[type(node.op)](_eval_node(node.operand))
+            if isinstance(node, ast.BinOp) and type(node.op) in allowed_bin_ops:
+                return allowed_bin_ops[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+                fn_name = node.func.id.upper()
+                if fn_name == "DECIMAL" and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    return Decimal(node.args[0].value)
+                fn = allowed_funcs.get(fn_name)
+                if fn is not None:
+                    args = [_eval_node(arg) for arg in node.args]
+                    return _to_decimal(fn(*args)) if fn_name != "ROUND" else fn(*args)
+            raise ValueError(f"Disallowed AST node: {type(node).__name__}")
+
         try:
-            val = eval(safe_expr, env, {})
+            tree = ast.parse(resolved_expr, mode="eval")
+            val = _eval_node(tree)
             return _to_decimal(val)
         except Exception:
             return None

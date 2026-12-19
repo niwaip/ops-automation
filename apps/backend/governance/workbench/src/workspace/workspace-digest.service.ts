@@ -15,6 +15,11 @@ import type {
   WorkspaceDigestStatsDto,
 } from './dto/workspace.dto';
 import { GENERIC_ACTION_TERMS } from './workspace-search-relevance.helper';
+import { parseKnowledgeFrontmatter } from './personal-knowledge-relevance';
+
+const DIGEST_NOISE_TAGS = new Set([
+  '总览', '分卷', '专题', '目录', '附件', '保存锚点', '概述', '引言', '简介', '详情',
+]);
 
 const STOP_WORDS = new Set([
   '的', '了', '在', '是', '我', '有', '和', '就', '不', '人', '都', '一', '一个', '上',
@@ -101,7 +106,8 @@ export class WorkspaceDigestService implements OnApplicationBootstrap {
     fileName: string,
     _mimeType?: string | null
   ): WorkspaceFileDigest {
-    // 0. 先行剥离 Markdown Frontmatter 元数据行，杜绝 YAML 字段污染摘要与正文
+    // 0. 先行抽取 Frontmatter 标签，再剥离元数据行，杜绝 YAML 字段污染摘要与正文
+    const frontmatter = parseKnowledgeFrontmatter(text);
     let cleanText = text;
     const standardFm = cleanText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
     if (standardFm) {
@@ -195,7 +201,7 @@ export class WorkspaceDigestService implements OnApplicationBootstrap {
     const readingTimeMinutes = Math.max(1, Math.ceil(charCount / 500));
 
     // 4. 抽取关键主题标签 (Key Topics) 与特定业务指标事实 (Extracted Data)
-    const keyTopics = this.extractKeyTopics(cleanText, fileName);
+    const keyTopics = this.extractKeyTopics(cleanText, fileName, frontmatter.tags);
 
     const extractedData: Record<string, any> = {};
     const FACT_PATTERNS = [
@@ -242,32 +248,53 @@ export class WorkspaceDigestService implements OnApplicationBootstrap {
   /**
    * 抽取高频核心主题关键词 / 领域实体
    */
-  private extractKeyTopics(text: string, fileName: string): string[] {
+  private extractKeyTopics(text: string, fileName: string, frontmatterTags: string[] = []): string[] {
     const topicsMap = new Map<string, number>();
 
-    // 优先将文件名中显著词纳入候选（去掉扩展名与前缀 uuid）
-    const cleanFileName = fileName.replace(/^[0-9a-fA-F-]{36}_/, '').replace(/\.[^.]+$/, '');
-    const fileNameSegments = cleanFileName.split(/[-_.\s]+/).filter((s) => s.length >= 2);
+    const isNoisyTopicToken = (raw: string): boolean => {
+      const token = raw.trim();
+      const lower = token.toLowerCase();
+      if (!token || token.length < 2) return true;
+      if (/^\d+$/.test(token)) return true;
+      if (STOP_WORDS.has(lower) || STOP_WORDS.has(token)) return true;
+      if (GENERIC_ACTION_TERMS.has(lower) || GENERIC_ACTION_TERMS.has(token)) return true;
+      if (DIGEST_NOISE_TAGS.has(token)) return true;
+      if (/^(?:的|了|与|及|和|在|从|看)[\u4e00-\u9fa5]/.test(token)) return true;
+      return false;
+    };
+
+    // 0. 优先纳入 Frontmatter 中已经人工/AI 提炼的显式标签
+    for (const tag of frontmatterTags) {
+      const cleanTag = String(tag || '').trim();
+      if (!isNoisyTopicToken(cleanTag)) {
+        topicsMap.set(cleanTag, 30);
+      }
+    }
+
+    // 1. 将文件名中显著词纳入候选（去掉扩展名、uuid 前缀以及 00_总览_/01_ 编号前缀）
+    const cleanFileName = fileName
+      .replace(/^[0-9a-fA-F-]{36}_/, '')
+      .replace(/^(?:00_总览_|\d{2}_)/, '')
+      .replace(/\.[^.]+$/, '');
+    const fileNameSegments = cleanFileName.split(/[-_.\s：:]+/).filter((s) => s.length >= 2);
     for (const seg of fileNameSegments) {
-      const lower = seg.toLowerCase();
-      if (!STOP_WORDS.has(lower) && !GENERIC_ACTION_TERMS.has(lower) && !GENERIC_ACTION_TERMS.has(seg)) {
-        topicsMap.set(seg, 20); // 高权重
+      if (!isNoisyTopicToken(seg)) {
+        topicsMap.set(seg, Math.max(topicsMap.get(seg) || 0, 20)); // 高权重
       }
     }
 
     // 匹配复合标识符与专业英文名词 (如 SWE-CI, AD-Q8VN-6173, RAG, API, Docker, Agent)
     const identifiers = text.match(/\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\b|\b[A-Z]{2,}\b/g) || [];
     for (const id of identifiers) {
-      const lower = id.toLowerCase();
-      if (id.length >= 2 && id.length <= 32 && !STOP_WORDS.has(lower) && !GENERIC_ACTION_TERMS.has(lower)) {
+      if (id.length <= 32 && !isNoisyTopicToken(id)) {
         topicsMap.set(id, (topicsMap.get(id) || 0) + 4);
       }
     }
 
-    // 匹配中文关键词（2~6 个汉字的名词短语，过滤通用操作词）
+    // 匹配中文关键词（2~6 个汉字的名词短语，过滤通用操作词与虚词前缀）
     const chineseWords = text.match(/[\u4e00-\u9fa5]{2,6}/g) || [];
     for (const word of chineseWords) {
-      if (word.length >= 2 && !STOP_WORDS.has(word) && !GENERIC_ACTION_TERMS.has(word)) {
+      if (!isNoisyTopicToken(word)) {
         topicsMap.set(word, (topicsMap.get(word) || 0) + 1);
       }
     }

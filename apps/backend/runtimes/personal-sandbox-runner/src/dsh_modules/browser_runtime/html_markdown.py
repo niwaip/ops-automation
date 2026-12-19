@@ -26,9 +26,9 @@ def html_to_clean_markdown(raw_html: str, fallback_text: Optional[str] = None) -
     if not raw_html or not raw_html.strip():
         return (fallback_text or "").strip()
 
-    # 1. 优先定位主要正文容器 (<main>, <article>, 或 <body>)
-    main_m = re.search(r'<(?:main|article|body)\b[^>]*>(.*?)</(?:main|article|body)>', raw_html, re.DOTALL | re.I)
-    content = main_m.group(1) if main_m else raw_html
+    # 1. 优先定位主要正文容器 (<main>, <article>, 或 <body>)，避免外层 <body> 遮蔽内层 <main>/<article>
+    from ..web_content_cleaner import extract_preferred_html_fragment
+    content = extract_preferred_html_fragment(raw_html, preferred_tags=("main", "article", "body"))
 
     # 剔除噪音与干扰标签
     clean = re.sub(

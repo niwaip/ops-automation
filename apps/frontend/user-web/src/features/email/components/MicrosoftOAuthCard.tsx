@@ -67,12 +67,18 @@ export function MicrosoftOAuthCard({ connection }: MicrosoftOAuthCardProps) {
       return;
     }
 
+    let inFlight = false;
+    let cancelled = false;
+
     pollTimerRef.current = setInterval(async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       try {
         const res = await userEmailApi.pollMicrosoftOAuth(
           deviceAuthInfo.deviceCode,
           customClientId?.trim() || undefined
         );
+        if (cancelled) return;
         if (res.status === 'completed' && res.connection) {
           clearInterval(pollTimerRef.current);
           setIsPollingOAuth(false);
@@ -82,13 +88,17 @@ export function MicrosoftOAuthCard({ connection }: MicrosoftOAuthCardProps) {
           void queryClient.invalidateQueries('email-sync-status');
         }
       } catch (err: any) {
+        if (cancelled) return;
         clearInterval(pollTimerRef.current);
         setIsPollingOAuth(false);
         message.error(err?.response?.data?.message || '授权验证失败');
+      } finally {
+        inFlight = false;
       }
     }, (deviceAuthInfo.interval || 5) * 1000);
 
     return () => {
+      cancelled = true;
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
   }, [isPollingOAuth, deviceAuthInfo, oauthModalOpen, customClientId, queryClient, message]);

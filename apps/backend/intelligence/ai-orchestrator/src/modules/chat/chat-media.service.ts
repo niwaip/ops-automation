@@ -857,7 +857,7 @@ export class ChatMediaService {
         contextUser?.organizationId &&
         cached.organizationId === contextUser.organizationId
       );
-      if (!cached.ownerUserId || isAdmin || hasOwnerMatch || hasOrgMatch) {
+      if (isAdmin || hasOwnerMatch || hasOrgMatch) {
         if (cached.filePath && fs.existsSync(cached.filePath)) {
           try {
             const buf = fs.readFileSync(cached.filePath);
@@ -899,7 +899,7 @@ export class ChatMediaService {
           contextUser?.organizationId &&
           meta.organizationId === contextUser.organizationId
         );
-        if (!meta.ownerUserId || isAdmin || hasOwnerMatch || hasOrgMatch) {
+        if (isAdmin || hasOwnerMatch || hasOrgMatch) {
           if (meta.filePath && fs.existsSync(meta.filePath)) {
             const buf = fs.readFileSync(meta.filePath);
             return {

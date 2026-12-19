@@ -28,6 +28,10 @@ export class TemporalWorkflowValidationService {
         validationInput.workflowId = workflowId;
       }
 
+      const internalSecret =
+        process.env.INTERNAL_API_SHARED_SECRET ||
+        process.env.INTERNAL_API_SECRET ||
+        (process.env.NODE_ENV !== 'production' ? 'ops_internal_shared_secret_change_me' : '');
       const response = await axios.post<any>(
         `${validationAgentUrl}/validate-workflow`,
         {
@@ -40,6 +44,7 @@ export class TemporalWorkflowValidationService {
         },
         {
           timeout: Number(process.env.WORKFLOW_VALIDATION_TIMEOUT_MS || 300000),
+          headers: internalSecret ? { 'x-internal-auth': internalSecret } : undefined,
         }
       );
 
@@ -133,6 +138,10 @@ export class TemporalWorkflowValidationService {
 
     try {
       pushLog(`[${new Date().toISOString()}] 开始真实验证工作流代码...`);
+      const internalSecret =
+        process.env.INTERNAL_API_SHARED_SECRET ||
+        process.env.INTERNAL_API_SECRET ||
+        (process.env.NODE_ENV !== 'production' ? 'ops_internal_shared_secret_change_me' : '');
       const response = await axios.post(
         `${validationAgentUrl}/validate-workflow/stream`,
         {
@@ -146,6 +155,7 @@ export class TemporalWorkflowValidationService {
         {
           responseType: 'stream',
           timeout: Number(process.env.WORKFLOW_VALIDATION_TIMEOUT_MS || 300000),
+          headers: internalSecret ? { 'x-internal-auth': internalSecret } : undefined,
         }
       );
       const stream = response.data as NodeJS.ReadableStream;

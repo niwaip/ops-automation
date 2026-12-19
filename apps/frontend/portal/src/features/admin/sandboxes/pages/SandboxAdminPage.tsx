@@ -28,14 +28,22 @@ import {
   UserOutlined,
   BookOutlined,
   QuestionCircleOutlined,
+  DownloadOutlined,
 } from '@ant-design/icons';
 import axios from 'axios';
 import { userApi, type UserDto } from '@/api/auth';
+import { useAuthStore } from '@/shared/store/authStore';
+
+function getSandboxAuthHeaders(): Record<string, string> {
+  const token = useAuthStore.getState().accessToken;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 import { UserSandboxStatus } from '../types';
 import { SandboxOverviewCards } from '../components/SandboxOverviewCards';
 import { SandboxDiagnosticsModal } from '../components/SandboxDiagnosticsModal';
 import { SandboxQuotaModal } from '../components/SandboxQuotaModal';
 import { SandboxGuideModal } from '../components/SandboxGuideModal';
+import { SandboxSkillExportModal } from '../components/SandboxSkillExportModal';
 
 const { Title, Text } = Typography;
 
@@ -53,6 +61,11 @@ export const SandboxAdminPage: React.FC = () => {
 
   // Guide Modal State
   const [guideVisible, setGuideVisible] = useState(false);
+
+  // Skill Export Modal State
+  const [skillExportVisible, setSkillExportVisible] = useState(false);
+  const [skillExportTargetUser, setSkillExportTargetUser] = useState<string | undefined>(undefined);
+  const [skillExportInitialTab, setSkillExportInitialTab] = useState<'shared' | 'personal' | 'profiles'>('shared');
 
   // Quota Modal State
   const [quotaModalVisible, setQuotaModalVisible] = useState(false);
@@ -96,7 +109,9 @@ export const SandboxAdminPage: React.FC = () => {
   const fetchSandboxes = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await axios.get<{ sandboxes: UserSandboxStatus[] }>('/api/user-sandboxes');
+      const res = await axios.get<{ sandboxes: UserSandboxStatus[] }>('/api/user-sandboxes', {
+        headers: getSandboxAuthHeaders(),
+      });
       setSandboxes(res.data.sandboxes || []);
     } catch (err: any) {
       message.error(`获取沙箱列表失败: ${err.response?.data?.message || err.message}`);
@@ -111,7 +126,7 @@ export const SandboxAdminPage: React.FC = () => {
 
   const handleLaunch = async (userId: string) => {
     try {
-      await axios.post('/api/user-sandboxes/launch', { userId });
+      await axios.post('/api/user-sandboxes/launch', { userId }, { headers: getSandboxAuthHeaders() });
       message.success(`已成功启动用户 [${getUserDisplayName(userId)}] 的专属沙箱`);
       fetchSandboxes();
     } catch (err: any) {
@@ -121,7 +136,7 @@ export const SandboxAdminPage: React.FC = () => {
 
   const handleFreeze = async (userId: string) => {
     try {
-      await axios.post('/api/user-sandboxes/freeze', { userId });
+      await axios.post('/api/user-sandboxes/freeze', { userId }, { headers: getSandboxAuthHeaders() });
       message.success(`已休眠用户 [${getUserDisplayName(userId)}] 的沙箱（已释放 CPU 与内存）`);
       fetchSandboxes();
     } catch (err: any) {
@@ -131,7 +146,7 @@ export const SandboxAdminPage: React.FC = () => {
 
   const handleRecreate = async (userId: string) => {
     try {
-      await axios.post('/api/user-sandboxes/recreate', { userId });
+      await axios.post('/api/user-sandboxes/recreate', { userId }, { headers: getSandboxAuthHeaders() });
       message.success(`已应用最新镜像无损重建用户 [${getUserDisplayName(userId)}] 的沙箱容器`);
       fetchSandboxes();
     } catch (err: any) {
@@ -141,7 +156,9 @@ export const SandboxAdminPage: React.FC = () => {
 
   const handleDestroy = async (userId: string) => {
     try {
-      await axios.delete(`/api/user-sandboxes/${userId}`);
+      await axios.delete(`/api/user-sandboxes/${encodeURIComponent(userId)}`, {
+        headers: getSandboxAuthHeaders(),
+      });
       message.success(`已销毁用户 [${getUserDisplayName(userId)}] 的容器实例（磁盘工作区已保留）`);
       fetchSandboxes();
     } catch (err: any) {
@@ -160,7 +177,8 @@ export const SandboxAdminPage: React.FC = () => {
         {
           userId,
           command: ['dsh', 'info'],
-        }
+        },
+        { headers: getSandboxAuthHeaders() }
       );
       setDiagnosticsOutput(res.data.stdout || res.data.stderr || '诊断完成，无输出内容');
     } catch (err: any) {
@@ -176,14 +194,27 @@ export const SandboxAdminPage: React.FC = () => {
     setQuotaModalVisible(true);
   };
 
+  const handleOpenSkillExportModal = (
+    userId?: string,
+    tab: 'shared' | 'personal' | 'profiles' = 'shared'
+  ) => {
+    setSkillExportTargetUser(userId);
+    setSkillExportInitialTab(tab);
+    setSkillExportVisible(true);
+  };
+
   const handleSaveQuota = async (values: { cpuLimit: number; memoryLimitMb: number }) => {
     try {
       setQuotaLoading(true);
-      await axios.post('/api/user-sandboxes/quota', {
-        userId: quotaTargetUser,
-        cpuLimit: values.cpuLimit,
-        memoryLimitMb: values.memoryLimitMb,
-      });
+      await axios.post(
+        '/api/user-sandboxes/quota',
+        {
+          userId: quotaTargetUser,
+          cpuLimit: values.cpuLimit,
+          memoryLimitMb: values.memoryLimitMb,
+        },
+        { headers: getSandboxAuthHeaders() }
+      );
       message.success(`已成功调整用户 [${quotaTargetUser}] 的配额并实时生效`);
       setQuotaModalVisible(false);
       fetchSandboxes();
@@ -376,6 +407,17 @@ export const SandboxAdminPage: React.FC = () => {
             </Button>
           </Tooltip>
 
+          <Tooltip title="导出该用户的个人 Skill、自定义报表模板，或合并导出全局共享 Skill 包">
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              onClick={() => handleOpenSkillExportModal(record.userId, 'personal')}
+              style={{ borderRadius: 6 }}
+            >
+              Skill
+            </Button>
+          </Tooltip>
+
           <Popconfirm
             title="应用最新镜像重建容器？"
             description="将拉取最新底座重建 Docker 实例，用户工作区与个人知识文件将完整保留。"
@@ -428,6 +470,13 @@ export const SandboxAdminPage: React.FC = () => {
           </div>
         </div>
         <Space>
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={() => handleOpenSkillExportModal(undefined, 'shared')}
+            style={{ borderRadius: 8 }}
+          >
+            导出 Skill
+          </Button>
           <Button icon={<BookOutlined />} onClick={() => setGuideVisible(true)} style={{ borderRadius: 8 }}>
             底座与运维指南
           </Button>
@@ -525,6 +574,17 @@ export const SandboxAdminPage: React.FC = () => {
       <SandboxGuideModal
         visible={guideVisible}
         onClose={() => setGuideVisible(false)}
+      />
+
+      <SandboxSkillExportModal
+        visible={skillExportVisible}
+        onClose={() => setSkillExportVisible(false)}
+        initialUserId={skillExportTargetUser}
+        initialTab={skillExportInitialTab}
+        userOptions={sandboxes.map((s) => ({
+          userId: s.userId,
+          label: getUserDisplayName(s.userId),
+        }))}
       />
     </div>
   );

@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Post, Query, Request, UseGuards } from '@
 import { Public } from '../decorators';
 import { RateLimit, RateLimiterGuard } from '../guards';
 import {
+  ChangePasswordDto,
   LoginDto,
   RefreshTokenDto,
   RegisterDto,
@@ -45,6 +46,15 @@ export class AuthController {
   @Post('switch-org')
   async switchOrg(@Body() dto: SwitchOrgDto, @Request() req: { user: { id: string } }) {
     return this.authService.switchActiveOrganization(req.user.id, dto.orgId);
+  }
+
+  @RateLimit(10, 60000, 'Too many password change attempts. Please wait a minute.')
+  @Post('change-password')
+  async changePassword(
+    @Body() dto: ChangePasswordDto,
+    @Request() req: { user: { id: string } }
+  ) {
+    return this.authService.changePassword(req.user.id, dto);
   }
 
   @Public()

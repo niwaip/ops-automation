@@ -7,7 +7,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Public } from '@ops/identity-access';
+import { InternalOnly } from '@ops/identity-access';
 import { UserEmailConnectionService } from '../connection/user-email-connection.service';
 import { WorkbenchInboxService } from './workbench-inbox.service';
 
@@ -43,7 +43,7 @@ function normalizeSourceType(sourceType?: string): any {
 }
 
 @ApiTags('Workbench Inbox Internal')
-@Public()
+@InternalOnly()
 @Controller('internal/workbench-inbox')
 export class WorkbenchInboxInternalController {
   private readonly logger = new Logger(WorkbenchInboxInternalController.name);

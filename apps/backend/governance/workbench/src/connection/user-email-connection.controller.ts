@@ -54,9 +54,9 @@ export class UserEmailConnectionController {
   }
 }
 
-import { Public } from '@ops/identity-access';
+import { InternalOnly } from '@ops/identity-access';
 
-@Public()
+@InternalOnly()
 @Controller('internal/user-connections/email')
 export class InternalUserEmailConnectionController {
   constructor(private readonly service: UserEmailConnectionService) {}

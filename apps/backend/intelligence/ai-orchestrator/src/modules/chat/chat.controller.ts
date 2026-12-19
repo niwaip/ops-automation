@@ -800,6 +800,7 @@ export class ChatController {
         // 个人模式：统一由用户专属安全沙箱 (DeepSeek Harness) 执行
         const events: StreamEvent[] = [];
         let resultAnswer = '';
+        let errorAnswer = '';
         let outboundFiles: any[] | undefined = undefined;
         const handledBySandbox = await this.userSandboxDispatcherService.dispatchPersonalSandbox(
           body,
@@ -811,15 +812,17 @@ export class ChatController {
               if ((event as any).data?.outboundFiles) {
                 outboundFiles = (event as any).data.outboundFiles;
               }
+            } else if (event.type === StreamEventType.ERROR && typeof event.content === 'string') {
+              errorAnswer = event.content;
             }
             events.push(event as unknown as StreamEvent);
           },
           userId
         );
 
-        if (handledBySandbox && resultAnswer) {
+        if (handledBySandbox) {
           return {
-            response: resultAnswer,
+            response: resultAnswer || errorAnswer,
             events,
             outboundFiles,
           };
@@ -1077,11 +1080,7 @@ export class ChatController {
     const userId = this.resolveUserIdFromRequest(req, identity.userId);
     const contextUser = {
       userId,
-      organizationId:
-        identity.organizationId ||
-        (typeof req.headers['x-organization-id'] === 'string'
-          ? req.headers['x-organization-id']
-          : undefined),
+      organizationId: identity.organizationId,
       role: identity.userRoles?.[0] || 'employee',
     };
 

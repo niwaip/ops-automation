@@ -27,8 +27,11 @@ export interface RateLimitOptions {
 export const RateLimit = (limit: number, windowMs: number = 60000, message?: string) =>
   SetMetadata(RATE_LIMIT_KEY, { limit, windowMs, message } as RateLimitOptions);
 
+const MAX_TRACKED_KEYS = 10_000;
+
 interface HitRecord {
   timestamps: number[];
+  windowMs: number;
 }
 
 @Injectable()
@@ -65,11 +68,12 @@ export class RateLimiterGuard implements CanActivate {
     const now = Date.now();
     const windowStart = now - options.windowMs;
 
-    // Prune stale records every minute
+    // Prune stale records every minute using each entry's own windowMs
     if (now - this.lastCleanup > 60000) {
       this.lastCleanup = now;
       for (const [k, rec] of this.hits.entries()) {
-        rec.timestamps = rec.timestamps.filter((t) => t > windowStart);
+        const entryWindowStart = now - rec.windowMs;
+        rec.timestamps = rec.timestamps.filter((t) => t > entryWindowStart);
         if (rec.timestamps.length === 0) {
           this.hits.delete(k);
         }
@@ -78,8 +82,16 @@ export class RateLimiterGuard implements CanActivate {
 
     let record = this.hits.get(clientKey);
     if (!record) {
-      record = { timestamps: [] };
+      if (this.hits.size >= MAX_TRACKED_KEYS) {
+        const oldestKey = this.hits.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.hits.delete(oldestKey);
+        }
+      }
+      record = { timestamps: [], windowMs: options.windowMs };
       this.hits.set(clientKey, record);
+    } else {
+      record.windowMs = options.windowMs;
     }
 
     record.timestamps = record.timestamps.filter((t) => t > windowStart);

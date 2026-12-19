@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Put, Delete, Body, Param } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
+import { Roles } from '@ops/identity-access';
 import { ActivityService } from './temporal-activity.service';
 import { TemporalActivityValidationHttpService } from './temporal-activity-validation-http.service';
 import {
@@ -43,12 +44,14 @@ export class ActivityController {
   }
 
   @Post()
+  @Roles('admin')
   @ApiOperation({ summary: 'Create a new activity' })
   async create(@Body() data: ActivityFormData): Promise<Activity> {
     return this.activityService.create(data);
   }
 
   @Put(':id')
+  @Roles('admin')
   @ApiOperation({ summary: 'Update an activity' })
   async update(
     @Param('id') id: string,
@@ -58,6 +61,7 @@ export class ActivityController {
   }
 
   @Delete(':id')
+  @Roles('admin')
   @ApiOperation({ summary: 'Delete an activity' })
   async delete(@Param('id') id: string): Promise<{ success: boolean }> {
     return this.activityService.delete(id);
@@ -70,6 +74,7 @@ export class ActivityController {
   }
 
   @Post('generate-code')
+  @Roles('admin')
   @ApiOperation({ summary: 'Generate Python code using AI' })
   async generateCode(
     @Body() data: { config: ActivityFormData; errorContext?: string }

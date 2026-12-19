@@ -31,14 +31,18 @@ async def emailFetchUnread(input_data: Dict[str, Any]) -> Dict[str, Any]:
 
     req_url = f"{platform_url}/internal/workbench-inbox/emails/fetch-unread"
     payload = json.dumps({"userId": user_id, "maxCount": max_count}).encode("utf-8")
+    internal_secret = os.getenv("INTERNAL_API_SHARED_SECRET", "") or os.getenv("INTERNAL_API_SECRET", "")
+    headers = {
+        "Content-Type": "application/json",
+        "X-User-Id": user_id,
+        "User-Agent": "TemporalWorker/1.0"
+    }
+    if internal_secret:
+        headers["X-Internal-Auth"] = internal_secret
     req = urllib.request.Request(
         req_url,
         data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "X-User-Id": user_id,
-            "User-Agent": "TemporalWorker/1.0"
-        },
+        headers=headers,
         method="POST"
     )
 
@@ -105,14 +109,18 @@ async def inboxCollect(input_data: Dict[str, Any]) -> Dict[str, Any]:
         "autoDeduplicate": bool(input_data.get("autoDeduplicate", True)),
     }).encode("utf-8")
 
+    internal_secret = os.getenv("INTERNAL_API_SHARED_SECRET", "") or os.getenv("INTERNAL_API_SECRET", "")
+    headers = {
+        "Content-Type": "application/json",
+        "X-User-Id": user_id,
+        "User-Agent": "TemporalWorker/1.0"
+    }
+    if internal_secret:
+        headers["X-Internal-Auth"] = internal_secret
     req = urllib.request.Request(
         f"{platform_url}/internal/workbench-inbox/collect",
         data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "X-User-Id": user_id,
-            "User-Agent": "TemporalWorker/1.0"
-        },
+        headers=headers,
         method="POST"
     )
 
@@ -179,14 +187,18 @@ async def emailMarkRead(input_data: Dict[str, Any]) -> Dict[str, Any]:
         "messageIds": message_ids,
     }).encode("utf-8")
 
+    internal_secret = os.getenv("INTERNAL_API_SHARED_SECRET", "") or os.getenv("INTERNAL_API_SECRET", "")
+    headers = {
+        "Content-Type": "application/json",
+        "X-User-Id": user_id,
+        "User-Agent": "TemporalWorker/1.0"
+    }
+    if internal_secret:
+        headers["X-Internal-Auth"] = internal_secret
     req = urllib.request.Request(
         f"{platform_url}/internal/workbench-inbox/emails/mark-read",
         data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "X-User-Id": user_id,
-            "User-Agent": "TemporalWorker/1.0"
-        },
+        headers=headers,
         method="POST"
     )
 

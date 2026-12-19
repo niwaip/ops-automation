@@ -12,6 +12,7 @@ import {
   InternalServerErrorException,
   BadRequestException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import type { Response } from 'express';
 import { ApiBody, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles, Public } from '@ops/identity-access';
@@ -111,7 +112,6 @@ export class CapabilityReleaseController {
   }
 
   @Post('runtime/execute')
-  @Public()
   async executeCapabilityRuntime(@Body() body: ExecuteCapabilityRuntimeDTO, @Request() req: any) {
     try {
       return await this.capabilityReleaseService.executeCapabilityRuntime(
@@ -137,16 +137,22 @@ export class CapabilityReleaseController {
       process.env.INTERNAL_API_SHARED_SECRET || process.env.INTERNAL_API_SECRET;
     const providedSecret = req?.headers?.['x-internal-auth'];
     const providedUserId = req?.headers?.['x-user-id'];
-    return internalSecret &&
-      providedSecret === internalSecret &&
-      typeof providedUserId === 'string' &&
-      providedUserId.trim()
+    if (
+      !internalSecret ||
+      typeof providedSecret !== 'string' ||
+      typeof providedUserId !== 'string' ||
+      !providedUserId.trim()
+    ) {
+      return undefined;
+    }
+    const provBuf = Buffer.from(providedSecret);
+    const expBuf = Buffer.from(internalSecret);
+    return provBuf.length === expBuf.length && crypto.timingSafeEqual(provBuf, expBuf)
       ? providedUserId
       : undefined;
   }
 
   @Get('runtime/skills/:skillId/context')
-  @Public()
   async getPublishedSkillRuntimeContext(@Param('skillId') skillId: string) {
     return this.capabilityReleaseService.getPublishedSkillRuntimeContext(skillId);
   }

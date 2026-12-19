@@ -620,11 +620,10 @@ export class WorkspaceProcessArchiveService {
         urlsToTry.push(urlStr.replace(/http:\/\/[^/]+:3009/, 'http://carbone-engine:3009'));
       }
       for (const u of urlsToTry) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4000);
           const resp = await fetch(u, { signal: controller.signal });
-          clearTimeout(timer);
           if (resp.ok) {
             const arrayBuf = await resp.arrayBuffer();
             const buffer = Buffer.from(arrayBuf);
@@ -634,6 +633,8 @@ export class WorkspaceProcessArchiveService {
           }
         } catch {
           // 网络请求失败继续尝试下一个候选地址
+        } finally {
+          clearTimeout(timer);
         }
       }
     }

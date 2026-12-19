@@ -25,7 +25,7 @@ async function resolveEmailRuntimeConfigs(
       {
         params: { userId, executionId },
         headers: {
-          ...(internalSecret ? { 'x-internal-secret': internalSecret } : {}),
+          ...(internalSecret ? { 'x-internal-auth': internalSecret, 'x-internal-secret': internalSecret } : {}),
           ...(userId ? { 'x-user-id': userId } : {}),
           ...(executionId ? { 'x-execution-id': executionId } : {}),
         },

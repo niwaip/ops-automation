@@ -32,7 +32,13 @@ apps/backend/var
 # Debug, logs & test artifacts
 .dbg
 .playwright-cli
+**/.playwright-cli
 .playwright-mcp
+**/.playwright-mcp
+.pytest_cache
+**/.pytest_cache
+.scratch
+output
 .tmp
 **/.tmp
 temp

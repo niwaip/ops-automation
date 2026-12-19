@@ -3,11 +3,14 @@ import json
 import os
 import re
 import tempfile
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import certifi
 
 from .runner_template import RUNNER_TEMPLATE
+
+DEFAULT_EXECUTION_TIMEOUT_SECONDS = int(os.getenv('SANDBOX_EXECUTION_TIMEOUT_SECONDS', '120'))
+MAX_LOG_LINES = 2000
 
 
 def _clean_code(code: str) -> str:
@@ -21,62 +24,69 @@ def _clean_code(code: str) -> str:
     return clean.replace('```', '').strip()
 
 
-def _build_runner_script(
-    cert_path: str,
-    input_file: str,
-    activity_file: str,
-    result_file: str,
-    fn_name: str,
-    attempt: int,
-) -> str:
-    """Fill placeholders in the runner template."""
-    return (
-        RUNNER_TEMPLATE.replace('CERT_FILE_PATH', cert_path)
-        .replace('INPUT_FILE', input_file)
-        .replace('ACTIVITY_FILE', activity_file)
-        .replace('RESULT_FILE', result_file)
-        .replace('FN_NAME', fn_name)
-        .replace('ATTEMPT_NUMBER', str(attempt))
-    )
-
-
 def _prepare_sandbox_files(
     code: str,
     fn_name: str,
     input_data: Dict[str, Any],
     attempt: int,
     temp_dir: str,
-) -> str:
-    """Create activity, input, and runner files inside *temp_dir*."""
-    os.environ['SSL_CERT_FILE'] = certifi.where()
-    os.environ['REQUESTS_CA_BUNDLE'] = certifi.where()
-
+) -> Tuple[str, str, Dict[str, str]]:
+    """Create activity, input, runner, and JSON config files inside *temp_dir*."""
+    cert_path = certifi.where()
     clean_code = _clean_code(code)
 
     activity_file = os.path.join(temp_dir, 'activity.py')
     input_file = os.path.join(temp_dir, 'input.json')
+    config_file = os.path.join(temp_dir, 'runner_config.json')
     runner_file = os.path.join(temp_dir, 'runner.py')
     result_file = os.path.join(temp_dir, 'result.json')
 
-    with open(activity_file, 'w') as file:
+    with open(activity_file, 'w', encoding='utf-8') as file:
         file.write(clean_code)
 
-    with open(input_file, 'w') as file:
+    with open(input_file, 'w', encoding='utf-8') as file:
         json.dump(input_data, file)
 
-    runner_script = _build_runner_script(
-        cert_path=certifi.where(),
-        input_file=input_file,
-        activity_file=activity_file,
-        result_file=result_file,
-        fn_name=fn_name,
-        attempt=attempt,
-    )
+    with open(config_file, 'w', encoding='utf-8') as file:
+        json.dump(
+            {
+                'cert_path': cert_path,
+                'input_file': input_file,
+                'activity_file': activity_file,
+                'result_file': result_file,
+                'fn_name': fn_name,
+                'attempt': attempt,
+            },
+            file,
+        )
 
-    with open(runner_file, 'w') as file:
-        file.write(runner_script)
+    with open(runner_file, 'w', encoding='utf-8') as file:
+        file.write(RUNNER_TEMPLATE)
 
-    return runner_file
+    child_env = os.environ.copy()
+    child_env['SSL_CERT_FILE'] = cert_path
+    child_env['REQUESTS_CA_BUNDLE'] = cert_path
+
+    return runner_file, config_file, child_env
+
+
+def _append_log(logs: List[str], line: str) -> None:
+    if len(logs) < MAX_LOG_LINES:
+        logs.append(line)
+    elif len(logs) == MAX_LOG_LINES:
+        logs.append('[WARN] Log output truncated after maximum line limit')
+
+
+async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            await proc.wait()
+        except Exception:
+            pass
 
 
 def _parse_result(
@@ -87,7 +97,7 @@ def _parse_result(
     """Read and parse the result JSON file."""
     try:
         if os.path.exists(result_file):
-            with open(result_file, 'r') as file:
+            with open(result_file, 'r', encoding='utf-8') as file:
                 result = json.load(file)
             return {
                 'result': result.get('result'),
@@ -119,37 +129,56 @@ async def execute_in_sandbox(
     fn_name: str,
     input_data: Dict[str, Any],
     attempt: int = 1,
+    timeout_seconds: int = DEFAULT_EXECUTION_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
-    """Execute Python code in an isolated sandbox environment."""
+    """Execute Python code in an isolated sandbox subprocess with timeout & cleanup."""
     with tempfile.TemporaryDirectory() as temp_dir:
-        runner_file = _prepare_sandbox_files(code, fn_name, input_data, attempt, temp_dir)
+        runner_file, config_file, child_env = _prepare_sandbox_files(
+            code, fn_name, input_data, attempt, temp_dir
+        )
         result_file = os.path.join(temp_dir, 'result.json')
 
         proc = await asyncio.create_subprocess_exec(
             'python3',
             runner_file,
+            config_file,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=child_env,
         )
 
-        stdout, stderr = await proc.communicate()
-        stdout_str = stdout.decode('utf-8') if stdout else ''
-        stderr_str = stderr.decode('utf-8') if stderr else ''
-
         execution_logs: List[str] = []
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=timeout_seconds
+            )
+        except asyncio.TimeoutError:
+            await _terminate_process(proc)
+            return {
+                'result': None,
+                'error': f'Sandbox execution timed out after {timeout_seconds}s',
+                'logs': execution_logs,
+                'success': False,
+            }
+        finally:
+            await _terminate_process(proc)
+
+        stdout_str = stdout.decode('utf-8', errors='replace') if stdout else ''
+        stderr_str = stderr.decode('utf-8', errors='replace') if stderr else ''
+
         if stderr_str:
             for line in stderr_str.strip().split('\n'):
                 if line:
-                    execution_logs.append(f'[Python stderr] {line}')
+                    _append_log(execution_logs, f'[Python stderr] {line}')
         if stdout_str.strip():
             for line in stdout_str.strip().split('\n'):
                 if line:
-                    execution_logs.append(f'[Activity stdout] {line}')
+                    _append_log(execution_logs, f'[Activity stdout] {line}')
 
         return _parse_result(
             result_file,
             execution_logs,
-            missing_traceback=f'Stdout: {stdout_str}\nStderr: {stderr_str}',
+            missing_traceback=f'Stdout: {stdout_str[:4000]}\nStderr: {stderr_str[:4000]}',
         )
 
 
@@ -159,38 +188,70 @@ async def execute_in_sandbox_streaming(
     input_data: Dict[str, Any],
     on_log,
     attempt: int = 1,
+    timeout_seconds: int = DEFAULT_EXECUTION_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
-    """Execute Python code in sandbox and stream stdout/stderr logs incrementally."""
+    """Execute Python code in sandbox and stream stdout/stderr logs with timeout & cleanup."""
     with tempfile.TemporaryDirectory() as temp_dir:
-        runner_file = _prepare_sandbox_files(code, fn_name, input_data, attempt, temp_dir)
+        runner_file, config_file, child_env = _prepare_sandbox_files(
+            code, fn_name, input_data, attempt, temp_dir
+        )
         result_file = os.path.join(temp_dir, 'result.json')
 
         proc = await asyncio.create_subprocess_exec(
             'python3',
             runner_file,
+            config_file,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=child_env,
         )
 
         execution_logs: List[str] = []
 
         async def forward_stream(stream, prefix: str):
             while True:
-                line = await stream.readline()
+                try:
+                    line = await stream.readline()
+                except ValueError:
+                    # Handle lines exceeding asyncio StreamReader limit gracefully
+                    chunk = await stream.read(65536)
+                    if not chunk:
+                        break
+                    decoded = chunk.decode('utf-8', errors='replace').rstrip('\n')
+                    log_line = f'{prefix} {decoded}'
+                    _append_log(execution_logs, log_line)
+                    if len(execution_logs) <= MAX_LOG_LINES:
+                        await on_log(log_line)
+                    continue
                 if not line:
                     break
                 decoded = line.decode('utf-8', errors='replace').rstrip('\n')
                 if not decoded:
                     continue
                 log_line = f'{prefix} {decoded}'
-                execution_logs.append(log_line)
-                await on_log(log_line)
+                _append_log(execution_logs, log_line)
+                if len(execution_logs) <= MAX_LOG_LINES:
+                    await on_log(log_line)
 
-        await asyncio.gather(
-            forward_stream(proc.stdout, '[Activity stdout]'),
-            forward_stream(proc.stderr, '[Python stderr]'),
-        )
-        await proc.wait()
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    forward_stream(proc.stdout, '[Activity stdout]'),
+                    forward_stream(proc.stderr, '[Python stderr]'),
+                    proc.wait(),
+                ),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            await _terminate_process(proc)
+            return {
+                'result': None,
+                'error': f'Sandbox execution timed out after {timeout_seconds}s',
+                'logs': execution_logs,
+                'success': False,
+            }
+        finally:
+            await _terminate_process(proc)
 
         return _parse_result(
             result_file,

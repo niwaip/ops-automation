@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { spawnSync } from 'child_process';
+import { execFile } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -34,22 +34,45 @@ export class PersonalSkillStoreService {
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.userLocks.set(
-      userId,
-      prev.then(
-        () => current,
-        () => current
-      )
+    const chained = prev.then(
+      () => current,
+      () => current
     );
+    this.userLocks.set(userId, chained);
     try {
       await prev;
       return await fn();
     } finally {
       release!();
-      if (this.userLocks.get(userId) === current) {
+      if (this.userLocks.get(userId) === chained) {
         this.userLocks.delete(userId);
       }
     }
+  }
+
+  private validatePythonSyntax(content: string): Promise<{ ok: boolean; stderr: string }> {
+    return new Promise((resolve) => {
+      const child = execFile(
+        'python3',
+        ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'],
+        {
+          timeout: 5000,
+          maxBuffer: 1024 * 1024,
+        },
+        (error, _stdout, stderr) => {
+          resolve({
+            ok: !error,
+            stderr: stderr || (error ? error.message : ''),
+          });
+        }
+      );
+      if (child.stdin) {
+        child.stdin.on('error', () => {
+          // ignore broken pipe if python exited early
+        });
+        child.stdin.end(content, 'utf-8');
+      }
+    });
   }
 
   getUserKnowledgeDir(userId: string): string {
@@ -395,15 +418,8 @@ export class PersonalSkillStoreService {
         for (const sf of dto.scriptFiles) {
           const safeName = path.basename(sf.name.replace(/\\/g, '/')).trim();
           if (safeName.endsWith('.py') && sf.content) {
-            const check = spawnSync(
-              'python3',
-              ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'],
-              {
-                input: sf.content,
-                encoding: 'utf-8',
-              }
-            );
-            if (check.status !== 0) {
+            const check = await this.validatePythonSyntax(sf.content);
+            if (!check.ok) {
               throw new BadRequestException(
                 `Script [${safeName}] contains invalid Python syntax: ${check.stderr || 'SyntaxError'}`
               );

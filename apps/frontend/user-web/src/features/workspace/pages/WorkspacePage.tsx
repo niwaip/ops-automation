@@ -204,6 +204,16 @@ export function WorkspacePage() {
         return sortOrder === 'desc' ? sB - sA : sA - sB;
       }
       // 默认按修改时间排序 (updatedAt)，最新排前面 (desc)
+      // 对于同一专题文件夹下按 `00_`/`01_`/`02_` 编号的分卷文件，在默认视图下严格弱序分组并按编号升序排列
+      if (sortOrder === 'desc' && a.type === 'file' && b.type === 'file') {
+        const seqA = a.name.match(/^(\d{2})_/)?.[1];
+        const seqB = b.name.match(/^(\d{2})_/)?.[1];
+        if (seqA !== undefined && seqB !== undefined) {
+          if (seqA !== seqB) return Number(seqA) - Number(seqB);
+        } else if (seqA !== undefined || seqB !== undefined) {
+          return seqA !== undefined ? -1 : 1;
+        }
+      }
       // 若是文件夹，优先使用内部最新文件更新时间 latestUpdatedAt
       const tA = new Date(a.latestUpdatedAt || a.updatedAt || a.createdAt || 0).getTime();
       const tB = new Date(b.latestUpdatedAt || b.updatedAt || b.createdAt || 0).getTime();
@@ -905,6 +915,8 @@ export function WorkspacePage() {
         node={previewNode}
         previewData={previewData}
         loading={isPreviewLoading}
+        siblingNodes={nodesData || []}
+        onNavigateNode={(target) => void handlePreviewNode(target)}
         onClose={() => {
           setIsPreviewOpen(false);
           setPreviewData(null);

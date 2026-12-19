@@ -200,6 +200,7 @@ class TelemetryStats:
     calls_ledger: List[Dict[str, Any]] = field(default_factory=list)
     _accounted_call_ids: Set[str] = field(default_factory=set, init=False, repr=False)
     _response_call_ids: Set[str] = field(default_factory=set, init=False, repr=False)
+    _tool_detail_by_id: Dict[str, Dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
     _journal: Any = field(default=None, init=False, repr=False)
     _lock: Any = field(default=None, init=False, repr=False)
 
@@ -267,16 +268,18 @@ class TelemetryStats:
 
     def record_model_failure(self, *, call_id, purpose, model, total_ms, code, usage=None,
                              content='', details=None):
-        if call_id in self._accounted_call_ids:
-            return
-        is_auxiliary = purpose not in ('main_turn', 'tool_loop')
-        self._record_call(purpose, usage, total_ms, model, None, call_id,
-                          auxiliary=is_auxiliary, status='failed', error_code=code)
-        if not is_auxiliary:
-            self.finish_reason = code
-        self.round_finish_reasons.append(code)
-        self.model_responses.append({**response_fingerprint({'content': content, 'finish_reason': code}),
-                                     'call_id': call_id, 'error_code': code, 'details': details or {}})
+        with self._lock:
+            if call_id in self._accounted_call_ids:
+                return
+            is_auxiliary = purpose not in ('main_turn', 'tool_loop')
+            self._record_call(purpose, usage, total_ms, model, None, call_id,
+                              auxiliary=is_auxiliary, status='failed', error_code=code)
+            if not is_auxiliary:
+                self.finish_reason = code
+                self.round_finish_reasons.append(code)
+            self.model_responses.append({**response_fingerprint({'content': content, 'finish_reason': code}),
+                                         'call_id': call_id, 'purpose': purpose, 'auxiliary': is_auxiliary,
+                                         'error_code': code, 'details': details or {}})
 
     def set_terminal_finish_reason(self, reason: str) -> None:
         """Sets the final business blocking reason on telemetry if not already explicitly completed."""
@@ -287,22 +290,28 @@ class TelemetryStats:
         self.guard_decisions.append({"guard":guard,"action":action,"reason":reason})
         self.checkpoint('guard', self.guard_decisions[-1])
 
-    def record_execution_result(self, result: Any) -> None:
+    def record_execution_result(self, result: Any, tool_call_id: Optional[str] = None) -> None:
+        prov = result.provenance if isinstance(getattr(result, 'provenance', None), dict) else {}
+        effective_id = tool_call_id or prov.get('tool_call_id')
         self.checkpoint('tool_completed', {
             'status': result.status, 'error': result.error, 'provenance': result.provenance,
             'data_preview': str(result.data)[:4000],
         })
-        if not self.tool_calls_detail:
-            return
-        detail = self.tool_calls_detail[-1]
-        detail["result_status"] = result.status
-        if result.error:
-            detail["error_code"] = result.error_code
-        if isinstance(result.data,dict):
-            for key in ("evidence_id","plan_hash","kind"):
-                if key in result.data:detail[key] = result.data[key]
-        if result.provenance:
-            detail["workbook_id"] = result.provenance.get("workbook_id")
+        with self._lock:
+            detail = self._tool_detail_by_id.get(effective_id) if effective_id else None
+            if detail is None:
+                if not self.tool_calls_detail:
+                    return
+                detail = self.tool_calls_detail[-1]
+            detail["result_status"] = result.status
+            if result.error:
+                detail["error_code"] = result.error_code
+            if isinstance(result.data, dict):
+                for key in ("evidence_id", "plan_hash", "kind"):
+                    if key in result.data:
+                        detail[key] = result.data[key]
+            if result.provenance:
+                detail["workbook_id"] = result.provenance.get("workbook_id")
 
     def record_llm_response(self, llm_res: Any, is_first_round: bool = False, purpose: str = "tool_loop") -> None:
         """Accumulates latency and usage from an LLM call response across rounds."""
@@ -330,23 +339,29 @@ class TelemetryStats:
         self,
         tool_name: str = "",
         params: Any = None,
-        status: str = "success"
+        status: str = "success",
+        tool_call_id: Optional[str] = None,
     ) -> None:
         """Increments tool invocation counter and records sanitized execution detail."""
-        self.tool_invocations += 1
-        if tool_name:
-            param_summary = {}
-            if isinstance(params, dict):
-                for k, v in params.items():
-                    val_str = str(v)
-                    if len(val_str) > 120:
-                        val_str = val_str[:120] + "..."
-                    param_summary[k] = val_str
-            self.tool_calls_detail.append({
-                "name": tool_name,
-                "params": param_summary,
-                "status": status
-            })
+        with self._lock:
+            self.tool_invocations += 1
+            if tool_name:
+                param_summary = {}
+                if isinstance(params, dict):
+                    for k, v in params.items():
+                        val_str = str(v)
+                        if len(val_str) > 120:
+                            val_str = val_str[:120] + "..."
+                        param_summary[k] = val_str
+                detail: Dict[str, Any] = {
+                    "name": tool_name,
+                    "params": param_summary,
+                    "status": status
+                }
+                if tool_call_id:
+                    detail["tool_call_id"] = tool_call_id
+                    self._tool_detail_by_id[tool_call_id] = detail
+                self.tool_calls_detail.append(detail)
 
     def set_wall_clock_duration(self, ms: float) -> None:
         """Sets overall end-to-end wall clock execution duration."""
@@ -355,6 +370,12 @@ class TelemetryStats:
     def to_metrics_json(self) -> str:
         """Serializes metrics dictionary to JSON string."""
         effective_duration = self.wall_clock_ms if self.wall_clock_ms > 0 else self.total_ms
+        main_calls = [c for c in self.calls_ledger if c.get('purpose') in ('main_turn', 'tool_loop')]
+        aux_failures = [
+            {"purpose": c.get('purpose'), "error_code": c.get('error_code'), "total_ms": c.get('total_ms')}
+            for c in self.calls_ledger
+            if c.get('status') == 'failed' and c.get('purpose') not in ('main_turn', 'tool_loop')
+        ]
         data = {
             "ttftMs": self.ttft_ms,
             "ttftScope": self.ttft_scope,
@@ -365,6 +386,7 @@ class TelemetryStats:
             "llmInvocations": self.llm_invocations,
             "tokens": self.tokens,
             "tokenUsageComplete": all(c.get('usageKnown', False) for c in self.calls_ledger),
+            "mainTokenUsageComplete": all(c.get('usageKnown', False) for c in main_calls),
             "finishReason": self.finish_reason,
             "roundFinishReasons": self.round_finish_reasons,
             "guardDecisions": self.guard_decisions,
@@ -372,6 +394,7 @@ class TelemetryStats:
             "answerValidation": self.answer_validation,
             "callsLedger": self.calls_ledger,
             "auxiliaryInvocations": self.auxiliary_invocations,
+            "auxiliaryFailures": aux_failures,
         }
         return json.dumps(data, ensure_ascii=False)
 

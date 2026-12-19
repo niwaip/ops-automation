@@ -44,6 +44,8 @@
   "user_menu": {
     "email_connection": "Email Connection",
     "email_connection_desc": "Configure work/personal mailbox and sending authorization",
+    "change_password": "Change Password",
+    "change_password_desc": "Update the login password for your account",
     "logout": "Sign Out",
     "logout_desc": "Clear current session and return to sign in page",
     "not_logged_in": "Not signed in",

@@ -140,9 +140,19 @@ export class UserSandboxService implements OnModuleInit, OnModuleDestroy {
             continue;
           }
 
-          // 2. 尝试以非阻塞模式获取用户执行锁，避免与刚发起的新请求发生竞态
+          // 2. 检查跨副本的活跃会话槽位，并以非阻塞模式获取用户执行锁，避免冻结正在执行任务的容器
           let lockToken: string | null = null;
           if (this.lockService) {
+            if (
+              typeof this.lockService.hasActiveSandboxSessions === 'function' &&
+              (await this.lockService.hasActiveSandboxSessions(sanitizedId))
+            ) {
+              this.logger.log(
+                `User sandbox [${sb.userId}] has active concurrent session(s). Postponing auto-freeze.`
+              );
+              this.lastActiveMap.set(sanitizedId, now);
+              continue;
+            }
             const lockResult = await this.lockService.acquireSandboxLock(sanitizedId, 60, 0);
             if (!lockResult.success) {
               this.logger.log(

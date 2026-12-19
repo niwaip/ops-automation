@@ -1,10 +1,13 @@
 import asyncio
+import hmac
 import json
 import logging
+import os
 import uuid
 
 from aiohttp import web
 from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
 
 from workflows import (
     ActivityValidationWorkflow,
@@ -14,6 +17,38 @@ from workflows import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_internal_secret() -> str:
+    env_mode = (os.getenv('APP_ENV') or os.getenv('NODE_ENV') or '').strip().lower()
+    raw = (
+        os.getenv('INTERNAL_API_SHARED_SECRET')
+        or os.getenv('INTERNAL_API_SECRET')
+        or ''
+    ).strip()
+    if env_mode == 'production':
+        if not raw or raw == 'ops_internal_shared_secret_change_me' or len(raw) < 16:
+            return ''
+        return raw
+    return raw or 'ops_internal_shared_secret_change_me'
+
+
+@web.middleware
+async def internal_auth_middleware(request: web.Request, handler):
+    if request.path == '/health':
+        return await handler(request)
+    expected = _resolve_internal_secret()
+    if not expected:
+        logger.error('INTERNAL_API_SHARED_SECRET missing or insecure in production')
+        return web.json_response({'error': 'Server internal auth misconfigured'}, status=503)
+    provided = (
+        request.headers.get('x-internal-auth')
+        or request.headers.get('x-internal-secret')
+        or ''
+    )
+    if not provided or not hmac.compare_digest(provided, expected):
+        return web.json_response({'error': 'Unauthorized'}, status=401)
+    return await handler(request)
 
 
 class TemporalSandboxServer:
@@ -28,7 +63,7 @@ class TemporalSandboxServer:
         self.client = client
         self.validation_task_queue = validation_task_queue
         self.task_queue = task_queue
-        self._app = web.Application()
+        self._app = web.Application(middlewares=[internal_auth_middleware])
         self._setup_routes()
 
     def _setup_routes(self):
@@ -64,7 +99,9 @@ class TemporalSandboxServer:
                 handle = self.client.get_workflow_handle(workflow_id)
                 await handle.query(AgentSessionWorkflow.get_state)
                 logger.info('Using existing workflow: %s', workflow_id)
-            except Exception:
+            except RPCError as rpc_exc:
+                if rpc_exc.status != RPCStatusCode.NOT_FOUND:
+                    raise
                 logger.info('Starting new workflow: %s on task queue: %s', workflow_id, self.task_queue)
                 handle = await self.client.start_workflow(
                     AgentSessionWorkflow.run,
@@ -88,10 +125,11 @@ class TemporalSandboxServer:
 
             start_time = datetime.now(timezone.utc)
             timeout = timedelta(minutes=5)
+            poll_interval = 0.25
 
             while True:
                 query_result = await handle.query(AgentSessionWorkflow.get_result)
-                logger.info('Query result type: %s, value: %s', type(query_result), query_result)
+                logger.debug('Polling %s result type: %s', workflow_id, type(query_result))
                 if query_result:
                     result = query_result
                     break
@@ -107,7 +145,8 @@ class TemporalSandboxServer:
                         status=504,
                     )
 
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(poll_interval)
+                poll_interval = min(1.0, poll_interval * 1.25)
 
             try:
                 json.dumps(result)
@@ -290,7 +329,11 @@ class TemporalSandboxServer:
         if not code or not fn_name:
             return web.json_response({'error': 'code and fn_name are required'}, status=400)
 
-        validation_workflow_id = f'workflow-validation-{workflow_id}'
+        validation_workflow_id = (
+            workflow_id
+            if str(workflow_id).startswith('workflow-validation-')
+            else f'workflow-validation-{workflow_id}'
+        )
         validation_request = {
             'code': code,
             'fn_name': fn_name,

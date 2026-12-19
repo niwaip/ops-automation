@@ -9,7 +9,12 @@ import {
 import { Reflector } from '@nestjs/core';
 import { RBAC_PERMISSION_READER } from '../adapters/tokens';
 import type { RbacPermissionReader } from '../adapters/rbac-permission-reader';
-import { IS_PUBLIC_KEY, REQUIRED_PERMISSIONS_KEY, SKIP_RBAC_KEY } from '../metadata/authz.constants';
+import {
+  IS_PUBLIC_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+  ROLES_KEY,
+  SKIP_RBAC_KEY,
+} from '../metadata/authz.constants';
 
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
   viewer: ['session:read', 'template:read', 'log:read'],
@@ -63,6 +68,17 @@ export class RbacGuard implements CanActivate {
 
     if (!user) {
       throw new ForbiddenException('User not authenticated');
+    }
+
+    const requiredRoles = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+
+    if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(user.role)) {
+      throw new ForbiddenException(
+        `User role '${user.role}' is not authorized. Required roles: ${requiredRoles.join(', ')}`
+      );
     }
 
     if (user.role === 'admin') {

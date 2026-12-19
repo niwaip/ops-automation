@@ -343,7 +343,7 @@
   padding: 7px 12px 7px 8px;
   border-radius: 14px;
   background:
-    linear-gradient(180deg, color-mix(in srgb, var(--surface-primary) 92%, white 8%) 0%, var(--surface-primary) 100%);
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-card) 92%, white 8%) 0%, var(--bg-card) 100%);
   transition:
     border-color 0.2s ease,
     box-shadow 0.2s ease,
@@ -417,7 +417,7 @@
   padding: 12px;
   border-radius: 18px;
   border: 1px solid var(--border-color);
-  background: var(--surface-primary);
+  background: var(--bg-card);
   box-shadow: 0 16px 48px rgba(15, 23, 42, 0.18);
 }
 
@@ -429,7 +429,7 @@
   border-radius: 16px;
   background:
     radial-gradient(circle at top right, rgba(99, 102, 241, 0.14) 0%, transparent 36%),
-    linear-gradient(135deg, color-mix(in srgb, var(--surface-secondary) 92%, white 8%) 0%, var(--surface-secondary) 100%);
+    linear-gradient(135deg, color-mix(in srgb, var(--bg-card-secondary) 92%, white 8%) 0%, var(--bg-card-secondary) 100%);
   border: 1px solid color-mix(in srgb, var(--primary-color) 14%, var(--border-color) 86%);
 }
 
@@ -468,7 +468,7 @@
 .user-shell-user-menu-action {
   width: 100%;
   border: 1px solid var(--border-color);
-  background: var(--surface-secondary);
+  background: var(--bg-card-secondary);
   border-radius: 14px;
   padding: 12px 14px;
   display: flex;
@@ -483,7 +483,7 @@
 }
 
 .user-shell-user-menu-action:hover {
-  background: color-mix(in srgb, var(--surface-secondary) 82%, var(--primary-color) 18%);
+  background: color-mix(in srgb, var(--bg-card-secondary) 82%, var(--primary-color) 18%);
   border-color: color-mix(in srgb, var(--primary-color) 30%, var(--border-color) 70%);
   transform: translateY(-1px);
 }
@@ -495,7 +495,7 @@
 }
 
 .user-shell-user-menu-action.danger:hover {
-  background: color-mix(in srgb, var(--surface-secondary) 80%, #ef4444 20%);
+  background: color-mix(in srgb, var(--bg-card-secondary) 80%, #ef4444 20%);
   border-color: color-mix(in srgb, #ef4444 36%, var(--border-color) 64%);
 }
 

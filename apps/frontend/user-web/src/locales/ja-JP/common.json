@@ -44,6 +44,8 @@
   "user_menu": {
     "email_connection": "メール連携",
     "email_connection_desc": "仕事用/個人用メールと送信権限を設定",
+    "change_password": "パスワード変更",
+    "change_password_desc": "現在のアカウントのログインパスワードを更新",
     "logout": "ログアウト",
     "logout_desc": "セッションをクリアしてログイン画面に戻る",
     "not_logged_in": "未ログイン",

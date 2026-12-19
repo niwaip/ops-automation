@@ -576,7 +576,7 @@ export class ModelProxyController {
         // 流式传输响应
         let upstreamResponse: any;
         for (let attempt = 0; attempt <= maxAxiosRetries; attempt++) {
-          if (attempt > 0 && this.isClientDisconnected(res)) break;
+          if (attempt > 0 && this.isClientDisconnected(res)) return;
           try {
             upstreamResponse = await axios.post(targetUrl, body, {
               headers: {
@@ -617,6 +617,19 @@ export class ModelProxyController {
 
         const dataStream = upstreamResponse.data as any;
         if (dataStream && typeof dataStream.pipe === 'function') {
+          const cleanupStream = () => {
+            if (!dataStream.destroyed && typeof dataStream.destroy === 'function') {
+              dataStream.destroy();
+            }
+          };
+          res.once('close', cleanupStream);
+          dataStream.once('error', (streamErr: any) => {
+            this.logger.warn(`Upstream model stream error: ${streamErr?.message || streamErr}`);
+            cleanupStream();
+            if (!res.writableEnded) {
+              res.end();
+            }
+          });
           dataStream.pipe(res);
         } else {
           res.send(upstreamResponse.data);
@@ -625,7 +638,7 @@ export class ModelProxyController {
         // 普通 JSON 响应
         let upstreamResponse: any;
         for (let attempt = 0; attempt <= maxAxiosRetries; attempt++) {
-          if (attempt > 0 && this.isClientDisconnected(res)) break;
+          if (attempt > 0 && this.isClientDisconnected(res)) return;
           try {
             upstreamResponse = await axios.post(targetUrl, body, {
               headers: {

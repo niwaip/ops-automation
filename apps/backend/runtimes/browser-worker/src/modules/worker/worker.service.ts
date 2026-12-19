@@ -626,12 +626,24 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private async readJson<T>(url: string, timeoutMs = 5000): Promise<T> {
+  private async readJson<T>(url: string, timeoutMs = 5000, maxBytes = 5 * 1024 * 1024): Promise<T> {
     return new Promise((resolve, reject) => {
       const req = http.get(url, (res) => {
         const chunks: Buffer[] = [];
-        res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        let totalBytes = 0;
+        let aborted = false;
+        res.on('data', (chunk) => {
+          const buf = Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            aborted = true;
+            req.destroy(new Error(`GET ${url} response exceeded ${maxBytes} bytes limit`));
+            return;
+          }
+          chunks.push(buf);
+        });
         res.on('end', () => {
+          if (aborted) return;
           const statusCode = res.statusCode || 500;
           const body = Buffer.concat(chunks).toString('utf8');
           if (statusCode >= 400) {

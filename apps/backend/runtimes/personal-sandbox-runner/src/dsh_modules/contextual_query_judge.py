@@ -7,6 +7,7 @@ pronouns and multi-turn conversational dependencies into self-contained search q
 import os
 import re
 import json
+import math
 import time
 import tempfile
 import hashlib
@@ -25,7 +26,9 @@ class ContextualQueryJudge:
 
     @classmethod
     def _resolve_cache_dir(cls) -> Path:
-        for p in (cls._PRIMARY_CACHE_DIR, cls._FALLBACK_CACHE_DIR):
+        env_dir = os.getenv("DSH_CONTEXTUAL_QUERY_CACHE_DIR", "").strip()
+        candidates = (Path(env_dir), cls._PRIMARY_CACHE_DIR, cls._FALLBACK_CACHE_DIR) if env_dir else (cls._PRIMARY_CACHE_DIR, cls._FALLBACK_CACHE_DIR)
+        for p in candidates:
             try:
                 p.mkdir(parents=True, exist_ok=True)
                 return p
@@ -88,12 +91,19 @@ class ContextualQueryJudge:
         if not cls.should_trigger(query, history):
             return query
 
+        from .runtime_policy import RuntimePolicy
+        judge_policy = RuntimePolicy.from_env()
+        if not judge_policy.enable_contextual_query_judge:
+            return query
+
+        effective_model = model or judge_policy.aux_model or "default"
+
         history_summary = cls._summarize_history(history or [])
         if not history_summary:
             return query
 
         # 1. 缓存快查 (0ms)
-        cache_file = cls._cache_path(query, history_summary, model)
+        cache_file = cls._cache_path(query, history_summary, effective_model)
         if cache_file.exists():
             try:
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -113,7 +123,6 @@ class ContextualQueryJudge:
         # 3. 构造微型 Judge Prompt
         try:
             from .llm import call_model_proxy
-            from .runtime_policy import RuntimePolicy
 
             system_prompt = (
                 "你是一个对话上下文与实体补全裁判 (Contextual Query Reformulation Judge)。\n"
@@ -131,8 +140,8 @@ class ContextualQueryJudge:
                 "JSON:"
             )
 
-            judge_deadline = min(deadline, time.monotonic() + 3.5) if deadline is not None else time.monotonic() + 3.5
-            judge_policy = RuntimePolicy.from_env()
+            timeout_s = float(judge_policy.aux_judge_timeout_s)
+            judge_deadline = min(deadline, time.monotonic() + timeout_s) if deadline is not None else time.monotonic() + timeout_s
             judge_policy.thinking = False
             judge_policy.reasoning_effort = None
             judge_policy.model_max_retries = 0
@@ -142,8 +151,9 @@ class ContextualQueryJudge:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                model=model or "default",
-                timeout=4,
+                model=effective_model,
+                timeout=max(2, math.ceil(timeout_s)),
+                max_tokens=judge_policy.aux_judge_max_tokens,
                 deadline=judge_deadline,
                 policy=judge_policy,
                 stream_deltas=False,
@@ -175,31 +185,5 @@ class ContextualQueryJudge:
 
     @classmethod
     def _heuristic_fallback(cls, query: str, history: List[Dict[str, Any]]) -> str:
-        """Lightweight non-keyword-accumulating fallback when LLM judge is unavailable."""
-        if not history:
-            return query
-
-        # 如果输入已经较长或包含独立完整句子（> 20字），不做机械拼接
-        if len(query.strip()) > 20:
-            return query
-
-        last_entity = None
-        for h in reversed(history):
-            content = str(h.get("content", "")).strip()
-            bold = re.search(r'\*\*([a-zA-Z0-9_\-\.\s]{2,40})\*\*', content)
-            if bold:
-                last_entity = bold.group(1).strip()
-                break
-            if h.get("role") == "user" and len(content) >= 2:
-                # 简单去除“是什么/怎么用”等通用问句后缀
-                clean_c = re.sub(r'(?:是?什么|是啥|怎么用|如何用|介绍一下|简介)[？?]?$', '', content).strip()
-                if clean_c and len(clean_c) <= 25:
-                    last_entity = clean_c
-                    break
-
-        if last_entity and last_entity.lower() not in query.lower():
-            # 动作性短语或代词追问拼接实体
-            if any(k in query for k in ["联网", "搜索", "查", "怎么", "如何", "支持", "价格", "对比", "它", "这个", "该"]):
-                return f"{last_entity} {query.strip()}"
-
+        """Fail-open fallback: never stitch arbitrary bold tokens from prior answers into a new query."""
         return query

@@ -1366,14 +1366,13 @@ export class ChatOrchestratorService {
     );
 
     let fullContent = '';
+    let hasPendingContent = false;
     let responseUsage: any = undefined;
-    const queue: StreamEvent[] = [];
     let resolveNext: (() => void) | null = null;
     let isDone = false;
     let streamError: unknown = null;
 
-    const pushEvent = (evt: StreamEvent) => {
-      queue.push(evt);
+    const wakeConsumer = () => {
       if (resolveNext) {
         const fn = resolveNext;
         resolveNext = null;
@@ -1387,45 +1386,40 @@ export class ChatOrchestratorService {
         messages,
         (chunk: string) => {
           fullContent += chunk;
-          pushEvent({
-            type: StreamEventType.OBSERVATION,
-            content: this.chatConversationService.getVisibleChatContent(fullContent, thinkingEnabled),
-            data: {
-              mode: 'task',
-              thinking: thinkingEnabled,
-              reasoning: reasoningConfig.enabled === true,
-            },
-          });
+          hasPendingContent = true;
+          wakeConsumer();
         },
         { reasoning: reasoningConfig }
       )
       .then((resp) => {
         responseUsage = resp?.usage;
         isDone = true;
-        if (resolveNext) {
-          const fn = resolveNext;
-          resolveNext = null;
-          fn();
-        }
+        wakeConsumer();
       })
       .catch((err) => {
         streamError = err;
         isDone = true;
-        if (resolveNext) {
-          const fn = resolveNext;
-          resolveNext = null;
-          fn();
-        }
+        wakeConsumer();
       });
 
-    while (!isDone || queue.length > 0) {
-      if (queue.length === 0) {
+    while (!isDone || hasPendingContent) {
+      if (!hasPendingContent) {
         await new Promise<void>((r) => {
           resolveNext = r;
         });
       }
-      while (queue.length > 0) {
-        yield queue.shift()!;
+      if (hasPendingContent) {
+        hasPendingContent = false;
+        const snapshot = fullContent;
+        yield {
+          type: StreamEventType.OBSERVATION,
+          content: this.chatConversationService.getVisibleChatContent(snapshot, thinkingEnabled),
+          data: {
+            mode: 'task',
+            thinking: thinkingEnabled,
+            reasoning: reasoningConfig.enabled === true,
+          },
+        };
       }
     }
 

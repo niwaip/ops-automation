@@ -3,10 +3,11 @@ Prompt assembly and system context generation for DeepSeek Harness (dsh).
 Ensures clean separation between instructions, environment metadata, and tool protocols.
 """
 
+import json
 import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from .analysis_request_text import user_instruction
 from .context_budget import ContextBudget
 
@@ -202,6 +203,7 @@ def build_user_turn(
     deliverables: Optional[List[str]] = None,
     attachment_text_complete: Optional[bool] = None,
     requires_execution: bool = False,
+    prefetched_calls: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     """
     Assembles user prompt and scoped environmental contexts into a coherent user message.
@@ -606,8 +608,22 @@ def build_user_turn(
         user_parts.append("\n".join(research_directives))
 
     if search_context.strip():
+        prefetch_header = ""
+        if prefetched_calls:
+            rendered_calls = [
+                f"{c['tool']}({json.dumps(c.get('params') or {}, ensure_ascii=False, sort_keys=True)})"
+                for c in prefetched_calls
+                if isinstance(c, dict) and c.get("tool")
+            ]
+            if rendered_calls:
+                prefetch_header = (
+                    "【本轮已前置完成的只读工具调用（数据已在下方，请勿重复调用相同工具与参数）】: "
+                    + "、".join(rendered_calls)
+                    + "\n\n"
+                )
         user_parts.append(
-            "[Live Retrieved Information — 本轮网络证据]:\n"
+            prefetch_header
+            + "[Live Retrieved Information — 本轮网络证据]:\n"
             f"{search_context.strip()}\n\n"
             "【联网回答硬约束】\n"
             "- 具体外部事实须有本轮网络证据或适用的个人原件支持；不得凭模型记忆补充插件名、数量、版本、PR 编号、安装命令或市场规模。\n"

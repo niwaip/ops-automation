@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import axios from 'axios';
 import { Logger } from '@nestjs/common';
-import { randomUUID, createHash } from 'crypto';
+import { randomUUID, createHash, timingSafeEqual } from 'crypto';
 import { WorkbenchPrismaPort } from '../ports';
 import { InboxItemStatus, TodoSourceType } from '../inbox/dto/workbench-inbox.dto';
 import { TodoStatus } from '../todo/dto/workbench-todo.dto';
@@ -242,13 +242,14 @@ export class CoordinationActionProcessor {
 
         if (!originalBuffer && candidateDoc?.url) {
           try {
+            const platformPort = process.env.PLATFORM_PORT || process.env.AUTH_PORT || process.env.PORT || 3001;
+            const platformHost = `http://127.0.0.1:${platformPort}`;
             let fetchUrl = candidateDoc.url;
             if (fetchUrl.startsWith('/')) {
-              fetchUrl = `http://127.0.0.1:3001${fetchUrl}`;
+              fetchUrl = `${platformHost}${fetchUrl}`;
             }
             const carboneHost = process.env.CARBONE_SERVICE_URL || 'http://carbone-engine:3009';
             fetchUrl = fetchUrl.replace(/https?:\/\/(?:127\.0\.0\.1|localhost):3009/g, carboneHost);
-            const platformHost = `http://127.0.0.1:${process.env.PORT || 3001}`;
             fetchUrl = fetchUrl.replace(/https?:\/\/(?:127\.0\.0\.1|localhost):3001/g, platformHost);
 
             const resp = await axios.get(fetchUrl, {
@@ -256,7 +257,11 @@ export class CoordinationActionProcessor {
               timeout: 5000,
             });
             if (resp.status === 200 && resp.data) {
-              originalBuffer = Buffer.from(resp.data as ArrayBuffer);
+              const arrBuf = resp.data as ArrayBuffer;
+              if (arrBuf.byteLength > 50 * 1024 * 1024) {
+                throw new Error('Fetched document exceeds 50MB safety limit');
+              }
+              originalBuffer = Buffer.from(arrBuf);
             }
           } catch (err: any) {
             this.logger.warn(`Failed to fetch docx from url ${candidateDoc.url}: ${err.message}`);
@@ -270,13 +275,21 @@ export class CoordinationActionProcessor {
         // 校验实际文件内容或正文文本的哈希（若指定了 targetDocHash，严格基于真实 originalBuffer 校验，杜绝元数据绕过）
         if (targetDocHash) {
           const cleanTargetHash = targetDocHash.replace(/^sha256:/i, '').trim().toLowerCase();
+          if (!/^[0-9a-f]{16,64}$/.test(cleanTargetHash)) {
+            throw new Error(`无效的目标文档哈希格式: ${targetDocHash}`);
+          }
           const computedSha256 = createHash('sha256').update(originalBuffer).digest('hex').toLowerCase();
           const computedMd5 = createHash('md5').update(originalBuffer).digest('hex').toLowerCase();
 
+          const safeHexEqual = (a: string, b: string) =>
+            a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
           let matchesHash =
-            computedSha256 === cleanTargetHash ||
-            computedSha256.startsWith(cleanTargetHash) ||
-            computedMd5 === cleanTargetHash;
+            safeHexEqual(computedSha256, cleanTargetHash) ||
+            safeHexEqual(computedMd5, cleanTargetHash) ||
+            (cleanTargetHash.length >= 16 &&
+              cleanTargetHash.length < 64 &&
+              safeHexEqual(computedSha256.slice(0, cleanTargetHash.length), cleanTargetHash));
 
           // 若二进制哈希不匹配，尝试校验 DOCX 解析出的实际文本哈希（打通审阅引擎生成的正文/条款 SHA256 摘要与底层 DOCX 文件）
           if (!matchesHash) {

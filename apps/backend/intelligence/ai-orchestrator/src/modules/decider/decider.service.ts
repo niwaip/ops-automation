@@ -30,11 +30,22 @@ interface DecisionRules {
  * Makes decisions on how to handle failures during replay execution
  * Must return decision within 5 seconds
  */
+const MAX_FAILURE_HISTORY = 500;
+const MAX_RETRY_KEYS = 2000;
+
 @Injectable()
 export class DeciderService {
   private defaultClient: OpenAICompatibleClient | null = null;
   private failureHistory: FailureHistoryRecord[] = [];
   private retryCount: Map<string, number> = new Map();
+
+  private setRetryCount(key: string, count: number): void {
+    if (!this.retryCount.has(key) && this.retryCount.size >= MAX_RETRY_KEYS) {
+      const oldestKey = this.retryCount.keys().next().value;
+      if (oldestKey !== undefined) this.retryCount.delete(oldestKey);
+    }
+    this.retryCount.set(key, count);
+  }
   private defaultRules: DecisionRules = {
     retryable_errors: [
       'timeout',
@@ -74,16 +85,19 @@ export class DeciderService {
    * Must complete within 5 seconds
    */
   async decideFailure(dto: DecideFailureDTO): Promise<DecideFailureResponseDTO> {
+    let timer: NodeJS.Timeout | undefined;
     const timeoutPromise = new Promise<DecideFailureResponseDTO>((_, reject) => {
-      setTimeout(() => reject(new Error('Decision timeout')), 5000);
+      timer = setTimeout(() => reject(new Error('Decision timeout')), 5000);
     });
 
     try {
       const decisionPromise = this.makeDecision(dto);
       return await Promise.race([decisionPromise, timeoutPromise]);
-    } catch (error) {
+    } catch {
       // Fallback decision on timeout or error
       return this.fallbackDecision(dto);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -107,7 +121,7 @@ export class DeciderService {
         if (aiDecision) {
           // Update retry count for retry decisions
           if (aiDecision.decision === 'retry') {
-            this.retryCount.set(stepKey, currentRetries + 1);
+            this.setRetryCount(stepKey, currentRetries + 1);
           }
           return aiDecision;
         }
@@ -121,7 +135,7 @@ export class DeciderService {
 
     // Update retry count
     if (decision.decision === 'retry') {
-      this.retryCount.set(stepKey, currentRetries + 1);
+      this.setRetryCount(stepKey, currentRetries + 1);
     }
 
     return decision;
@@ -341,6 +355,9 @@ Make a decision for recovery.`;
       outcome,
       timestamp: new Date(),
     });
+    if (this.failureHistory.length > MAX_FAILURE_HISTORY) {
+      this.failureHistory.splice(0, this.failureHistory.length - MAX_FAILURE_HISTORY);
+    }
 
     // Clear retry count if outcome is success or final failure
     if (outcome === 'success' || decision !== 'retry') {

@@ -17,6 +17,8 @@ const DEFAULT_STEP_TIMEOUT_MS = 30000;
  * Step Executor Service
  * Executes template steps sequentially with retry handling
  */
+const MAX_EXECUTOR_CACHE_SIZE = 500;
+
 @Injectable()
 export class ExecutorService {
   private readonly logger = new Logger(ExecutorService.name);
@@ -63,6 +65,10 @@ export class ExecutorService {
       started_at: new Date(),
     };
 
+    if (this.executions.size >= MAX_EXECUTOR_CACHE_SIZE) {
+      const oldestId = this.executions.keys().next().value;
+      if (oldestId !== undefined) this.executions.delete(oldestId);
+    }
     this.executions.set(executionId, execution);
 
     // Connect to CDP
@@ -145,9 +151,12 @@ export class ExecutorService {
         const result = await this.executeStepWithRetry(execution, substitutedStep, i);
 
         if (!result.success) {
-          // Handle failure
-          await this.handleStepFailure(execution, substitutedStep, result, i);
-          return;
+          // Handle failure; continue only when on_fail='skip'
+          const shouldContinue = await this.handleStepFailure(execution, substitutedStep, result, i);
+          if (!shouldContinue) {
+            return;
+          }
+          continue;
         }
 
         this.logger.debug(`Execution ${executionId}: Step ${i} (${step.step_id}) completed`);
@@ -307,7 +316,7 @@ export class ExecutorService {
     step: TemplateStep,
     result: StepResult,
     stepIndex: number
-  ): Promise<void> {
+  ): Promise<boolean> {
     const onFail = step.on_fail ?? 'stop';
 
     this.logger.warn(
@@ -317,25 +326,29 @@ export class ExecutorService {
     if (onFail === 'skip') {
       // Continue to next step
       this.logger.log(`Execution ${execution.execution_id}: Skipping step ${stepIndex}`);
-      return;
+      return true;
     }
 
     if (onFail === 'takeover') {
-      await this.takeoverService.triggerTakeover({
-        session_id: execution.session_id,
-        step_id: step.step_id,
-        reason: 'Step failed with on_fail=takeover',
-        error_class: result.error_class,
-        error_message: result.error_message,
-      });
-      execution.status = 'takeover';
-      return;
+      // Avoid triggering duplicate takeover if AI decision already initiated one
+      if (execution.status !== 'takeover') {
+        await this.takeoverService.triggerTakeover({
+          session_id: execution.session_id,
+          step_id: step.step_id,
+          reason: 'Step failed with on_fail=takeover',
+          error_class: result.error_class,
+          error_message: result.error_message,
+        });
+        execution.status = 'takeover';
+      }
+      return false;
     }
 
     // Default: stop execution
     execution.status = 'failed';
     execution.error = result.error_message ?? 'Step execution failed';
     execution.completed_at = new Date();
+    return false;
   }
 
   /**
@@ -408,12 +421,19 @@ export class ExecutorService {
 
     const templateServiceUrl = getBrowserTemplateServiceUrl();
     try {
-      const response = await fetch(`${templateServiceUrl}/templates/${templateId}`);
+      const response = await fetch(
+        `${templateServiceUrl}/templates/${encodeURIComponent(templateId)}`,
+        { signal: AbortSignal.timeout(10000) }
+      );
       if (!response.ok) {
         return null;
       }
 
       const template = (await response.json()) as TemplateInfo;
+      if (this.templateCache.size >= MAX_EXECUTOR_CACHE_SIZE) {
+        const oldestKey = this.templateCache.keys().next().value;
+        if (oldestKey !== undefined) this.templateCache.delete(oldestKey);
+      }
       this.templateCache.set(templateId, template);
       return template;
     } catch (error) {

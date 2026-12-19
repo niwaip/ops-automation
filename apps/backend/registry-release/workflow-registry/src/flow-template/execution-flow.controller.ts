@@ -61,6 +61,7 @@ export class ExecutionFlowTemplateController {
   @Get()
   @Public()
   async listTemplates(
+    @Request() req: any,
     @Query('category') category?: string,
     @Query('isPublic') isPublic?: string,
     @Query('isActive') isActive?: string,
@@ -68,9 +69,16 @@ export class ExecutionFlowTemplateController {
     @Query('offset') offset?: string,
     @Query('search') search?: string
   ): Promise<{ templates: ExecutionFlowTemplateDTO[]; total: number }> {
+    const isAuthenticated = Boolean(req?.user);
     return this.templateService.listTemplates({
       category,
-      isPublic: isPublic === 'true' ? true : isPublic === 'false' ? false : undefined,
+      isPublic: !isAuthenticated
+        ? true
+        : isPublic === 'true'
+          ? true
+          : isPublic === 'false'
+            ? false
+            : undefined,
       isActive: isActive === 'true' ? true : isActive === 'false' ? false : undefined,
       limit: limit ? parseInt(limit, 10) : undefined,
       offset: offset ? parseInt(offset, 10) : undefined,
@@ -83,9 +91,9 @@ export class ExecutionFlowTemplateController {
    */
   @Get(':id')
   @Public()
-  async getTemplate(@Param('id') id: string): Promise<ExecutionFlowTemplateDTO> {
+  async getTemplate(@Param('id') id: string, @Request() req: any): Promise<ExecutionFlowTemplateDTO> {
     const template = await this.templateService.getTemplate(id);
-    if (!template) {
+    if (!template || (!req?.user && !template.isPublic)) {
       throw new HttpException('Template not found', HttpStatus.NOT_FOUND);
     }
     return template;

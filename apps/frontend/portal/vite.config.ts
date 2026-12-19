@@ -202,18 +202,12 @@ export default defineConfig({
       },
       '/api/user-sandboxes': {
         target: getProxyTarget(
-          'ops-session-broker',
-          3002,
-          ['SESSION_BROKER_HOST'],
-          ['SESSION_BROKER_PORT']
+          'platform',
+          3001,
+          ['PLATFORM_SERVICE_HOST', 'PLATFORM_HOST', 'AUTH_SERVICE_HOST'],
+          ['PLATFORM_PORT', 'AUTH_PORT']
         ),
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ''),
-        headers: {
-          'x-internal-auth':
-            readEnv('INTERNAL_API_SHARED_SECRET', 'INTERNAL_API_SECRET') ||
-            'ops_internal_shared_secret_change_me',
-        },
       },
       '/api/workers': {
         target: getProxyTarget(

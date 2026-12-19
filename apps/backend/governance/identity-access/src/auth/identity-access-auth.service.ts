@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcryptjs';
 import type {
   IdentityAccessAuthRepository,
@@ -44,21 +45,11 @@ export class IdentityAccessAuthService {
       throw new UnauthorizedException('Invalid username or password');
     }
 
-    if (typeof user.passwordHash !== 'string' || !user.passwordHash.trim()) {
-      this.logger.warn(`User ${user.username} has an invalid password hash`);
-      throw new UnauthorizedException('Invalid username or password');
-    }
-
-    let isPasswordValid = false;
-
-    try {
-      isPasswordValid = await bcrypt.compare(input.password, user.passwordHash);
-    } catch (error: any) {
-      this.logger.warn(
-        `Password verification failed for user ${user.username}: ${error?.message || error}`
-      );
-      throw new UnauthorizedException('Invalid username or password');
-    }
+    const isPasswordValid = await this.verifyPassword(
+      input.password,
+      user.passwordHash,
+      user.username
+    );
 
     if (!isPasswordValid) {
       throw new UnauthorizedException('Invalid username or password');
@@ -84,7 +75,7 @@ export class IdentityAccessAuthService {
     username: string;
     password: string;
     email?: string;
-    role: 'employee' | 'admin' | 'agent';
+    role?: 'employee' | 'admin' | 'agent';
   }): Promise<{ user: IdentityAccessUser }> {
     const existingUser = await this.authRepository.findUserByUsername(input.username);
 
@@ -99,8 +90,9 @@ export class IdentityAccessAuthService {
       }
     }
 
-    if (input.role === 'agent') {
-      throw new BadRequestException('Agent accounts must be created by administrator');
+    const requestedRole = input.role ?? 'employee';
+    if (requestedRole !== 'employee') {
+      throw new BadRequestException('Only employee accounts can be self-registered');
     }
 
     const passwordHash = await bcrypt.hash(input.password, this.bcryptCost);
@@ -108,7 +100,7 @@ export class IdentityAccessAuthService {
       username: input.username,
       passwordHash,
       email: input.email,
-      role: input.role,
+      role: 'employee',
     });
 
     return { user: this.toUser(user) };
@@ -169,6 +161,44 @@ export class IdentityAccessAuthService {
     return { activeOrgId: orgId };
   }
 
+  async changePassword(
+    userId: string,
+    input: { currentPassword: string; newPassword: string }
+  ): Promise<{ success: boolean; message: string }> {
+    const user = await this.authRepository.findUserById(userId);
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('User not found or inactive');
+    }
+
+    if (typeof user.passwordHash !== 'string' || !user.passwordHash.trim()) {
+      throw new BadRequestException('Password login is not configured for this account');
+    }
+
+    const isCurrentPasswordValid = await this.verifyPassword(
+      input.currentPassword,
+      user.passwordHash,
+      user.username
+    );
+
+    if (!isCurrentPasswordValid) {
+      throw new BadRequestException('Current password is incorrect');
+    }
+
+    if (!input.newPassword || input.newPassword.length < 6) {
+      throw new BadRequestException('New password must be at least 6 characters long');
+    }
+
+    if (input.newPassword === input.currentPassword) {
+      throw new BadRequestException('New password must be different from current password');
+    }
+
+    const passwordHash = await bcrypt.hash(input.newPassword, this.bcryptCost);
+    await this.authRepository.updatePasswordHash(user.id, passwordHash);
+
+    return { success: true, message: 'Password has been changed successfully' };
+  }
+
   async listSsoProviders(orgId?: string) {
     if (!orgId) {
       return {
@@ -207,7 +237,7 @@ export class IdentityAccessAuthService {
       providerConfig.authUrl ||
       `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize`;
     const scopes = providerConfig.scopes.length > 0 ? providerConfig.scopes : ['openid', 'profile', 'email'];
-    const state = `${input.orgId}:${Date.now()}`;
+    const state = `${input.orgId}:${randomBytes(24).toString('base64url')}`;
 
     const authUrl = new URL(authBase);
     authUrl.searchParams.set('client_id', providerConfig.clientId);
@@ -238,6 +268,26 @@ export class IdentityAccessAuthService {
         hasState: Boolean(callback.state),
       },
     };
+  }
+
+  private async verifyPassword(
+    rawPassword: string,
+    passwordHash: string | null | undefined,
+    username: string
+  ): Promise<boolean> {
+    if (typeof passwordHash !== 'string' || !passwordHash.trim()) {
+      this.logger.warn(`User ${username} has an invalid password hash`);
+      return false;
+    }
+
+    try {
+      return await bcrypt.compare(rawPassword, passwordHash);
+    } catch (error: any) {
+      this.logger.warn(
+        `Password verification failed for user ${username}: ${error?.message || error}`
+      );
+      return false;
+    }
   }
 
   private generateAccessToken(user: {

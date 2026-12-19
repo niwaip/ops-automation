@@ -3,6 +3,18 @@
 # 日常开发请优先使用 ./docker/start-smart.sh dev up -d
 # 如需单独调试运行时层，再显式使用本文件。
 
+x-temporal-worker-env: &temporal-worker-env
+  TEMPORAL_ADDRESS: temporal:7233
+  TEMPORAL_NAMESPACE: default
+  AUTH_SERVICE_URL: http://${PLATFORM_SERVICE_HOST:-platform}:${PLATFORM_PORT:-3001}
+  AI_ORCHESTRATOR_URL: http://${AI_ORCHESTRATOR_HOST:-ai-orchestrator}:${AI_ORCHESTRATOR_PORT:-3007}
+  BROWSER_WORKER_URL: http://${BROWSER_WORKER_HOST:-browser-worker}:${BROWSER_WORKER_PORT:-3004}
+  INTERNAL_API_SHARED_SECRET: ${INTERNAL_API_SHARED_SECRET:-ops_internal_shared_secret_change_me}
+  SANDBOX_WORKER_TASK_QUEUE: sandbox-worker-task-queue
+  ACTIVITY_VALIDATION_TASK_QUEUE: activity-validation-task-queue
+  CARBONE_SERVICE_URL: http://${CARBONE_ENGINE_HOST:-carbone-engine}:${CARBONE_ENGINE_PORT:-3009}
+  CARBONE_EXTERNAL_URL: http://${HOST_IP:-localhost}:${CARBONE_ENGINE_PORT:-3009}
+
 services:
   browser-worker:
     image: ${NODE_IMAGE:-${DOCKER_REGISTRY:-}node:22-bookworm}
@@ -34,7 +46,7 @@ services:
 
   carbone-engine:
     build:
-      context: ../..
+      context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
       dockerfile: docker/carbone-engine/Dockerfile
     container_name: carbone-engine
     working_dir: /workspace/apps/backend/capabilities/document-domain
@@ -69,7 +81,7 @@ services:
 
   browser-chrome:
     build:
-      context: ../..
+      context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
       dockerfile: docker/browser-chrome/Dockerfile
     image: ${SESSION_BROWSER_IMAGE:-ops-browser-chrome:local}
     container_name: ops-browser-chrome
@@ -117,7 +129,7 @@ services:
       TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
       DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamic_config.yaml
     volumes:
-      - ../temporal/dynamic_config.yaml:/etc/temporal/dynamic_config.yaml:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/temporal/dynamic_config.yaml:/etc/temporal/dynamic_config.yaml:ro
     healthcheck:
       test: ['CMD', 'temporal', 'operator', 'cluster', 'health', '--address', '127.0.0.1:7233']
       interval: 10s
@@ -143,24 +155,15 @@ services:
 
   sandbox-worker:
     build:
-      context: ../..
+      context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
       dockerfile: docker/temporal/Dockerfile
       args:
         SANDBOX_WORKER_PROJECT_PATH: ${SANDBOX_WORKER_PROJECT_PATH:-apps/backend/runtimes/sandbox-worker}
     container_name: ops-sandbox-worker
     working_dir: /app
     environment:
-      TEMPORAL_ADDRESS: temporal:7233
-      TEMPORAL_NAMESPACE: default
-      AUTH_SERVICE_URL: http://${PLATFORM_SERVICE_HOST:-platform}:${PLATFORM_PORT:-3001}
-      AI_ORCHESTRATOR_URL: http://${AI_ORCHESTRATOR_HOST:-ai-orchestrator}:${AI_ORCHESTRATOR_PORT:-3007}
-      BROWSER_WORKER_URL: http://${BROWSER_WORKER_HOST:-browser-worker}:${BROWSER_WORKER_PORT:-3004}
-      INTERNAL_API_SHARED_SECRET: ${INTERNAL_API_SHARED_SECRET:-ops_internal_shared_secret_change_me}
-      SANDBOX_WORKER_TASK_QUEUE: sandbox-worker-task-queue
-      ACTIVITY_VALIDATION_TASK_QUEUE: activity-validation-task-queue
+      <<: *temporal-worker-env
       SANDBOX_HTTP_PORT: 8090
-      CARBONE_SERVICE_URL: http://${CARBONE_ENGINE_HOST:-carbone-engine}:${CARBONE_ENGINE_PORT:-3009}
-      CARBONE_EXTERNAL_URL: http://${HOST_IP:-localhost}:${CARBONE_ENGINE_PORT:-3009}
     ports:
       - "${HOST_BIND_IP:-127.0.0.1}:8090:8090"
     volumes:
@@ -173,23 +176,14 @@ services:
 
   temporal-worker:
     build:
-      context: ../..
+      context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
       dockerfile: docker/temporal-worker/Dockerfile
       args:
         TEMPORAL_WORKER_PROJECT_PATH: ${TEMPORAL_WORKER_PROJECT_PATH:-apps/backend/runtimes/temporal-worker}
     container_name: ops-temporal-worker
     working_dir: /app
     environment:
-      TEMPORAL_ADDRESS: temporal:7233
-      TEMPORAL_NAMESPACE: default
-      AUTH_SERVICE_URL: http://${PLATFORM_SERVICE_HOST:-platform}:${PLATFORM_PORT:-3001}
-      AI_ORCHESTRATOR_URL: http://${AI_ORCHESTRATOR_HOST:-ai-orchestrator}:${AI_ORCHESTRATOR_PORT:-3007}
-      BROWSER_WORKER_URL: http://${BROWSER_WORKER_HOST:-browser-worker}:${BROWSER_WORKER_PORT:-3004}
-      INTERNAL_API_SHARED_SECRET: ${INTERNAL_API_SHARED_SECRET:-ops_internal_shared_secret_change_me}
-      SANDBOX_WORKER_TASK_QUEUE: sandbox-worker-task-queue
-      ACTIVITY_VALIDATION_TASK_QUEUE: activity-validation-task-queue
-      CARBONE_SERVICE_URL: http://${CARBONE_ENGINE_HOST:-carbone-engine}:${CARBONE_ENGINE_PORT:-3009}
-      CARBONE_EXTERNAL_URL: http://${HOST_IP:-localhost}:${CARBONE_ENGINE_PORT:-3009}
+      <<: *temporal-worker-env
     volumes:
       - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/${TEMPORAL_WORKER_PROJECT_PATH:-apps/backend/runtimes/temporal-worker}:/app
       - /var/run/docker.sock:/var/run/docker.sock
@@ -197,9 +191,6 @@ services:
       - temporal
     networks:
       - ops-network
-
-volumes:
-  temporal_data:
 
 networks:
   ops-network:
