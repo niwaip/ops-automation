@@ -218,7 +218,7 @@ describe('ModelController provider governance', () => {
 
     expect(res.result).toBe('[]');
     expect(chatCompletionSpy).toHaveBeenCalledTimes(1);
-    const passedPayload: any = chatCompletionSpy.mock.calls[0][0];
+    const passedPayload: any = chatCompletionSpy.mock.calls[0]?.[0];
     expect(passedPayload.reasoning).toEqual({ enabled: false, effort: undefined });
 
     chatCompletionSpy.mockRestore();

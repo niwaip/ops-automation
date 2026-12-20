@@ -27,9 +27,12 @@ describe('DeterministicParamResolverService', () => {
       properties: {
         category: {
           type: 'string',
+          description: '合同类别',
+          required: false,
           enum: ['procurement', 'general'],
         },
       },
+      required: [],
     });
 
     // The user did not specify "general"; only the system context metadata had "document.general"
@@ -61,19 +64,19 @@ describe('DeterministicParamResolverService', () => {
     const resolver = new DeterministicParamResolverService();
 
     // Chinese buyer
-    const resZh = resolver.resolve('我方为甲方（买方），请审查这份采购合同', { properties: properties as any });
+    const resZh = resolver.resolve('我方为甲方（买方），请审查这份采购合同', { properties: properties as any, required: [] });
     expect(resZh.params.myPosition).toBe('buyer');
     expect(resZh.params.contractType).toBe('procurement');
     expect(resZh.field_confidences?.myPosition).toBe(1);
 
     // Japanese buyer + NDA
-    const resJa = resolver.resolve('当事者は買主（甲側）として秘密保持契約書をレビューして', { properties: properties as any });
+    const resJa = resolver.resolve('当事者は買主（甲側）として秘密保持契約書をレビューして', { properties: properties as any, required: [] });
     expect(resJa.params.myPosition).toBe('buyer');
     expect(resJa.params.contractType).toBe('nda');
     expect(resJa.field_confidences?.myPosition).toBe(1);
 
     // Chinese seller + software dev
-    const resSeller = resolver.resolve('我方为乙方，请审查技术开发合同', { properties: properties as any });
+    const resSeller = resolver.resolve('我方为乙方，请审查技术开发合同', { properties: properties as any, required: [] });
     expect(resSeller.params.myPosition).toBe('seller');
     expect(resSeller.params.contractType).toBe('software_development');
   });
@@ -84,9 +87,10 @@ describe('DeterministicParamResolverService', () => {
       '打开百度 搜索 skills 查看第一个结果',
       {
         properties: {
-          searchQuery: { type: 'string', description: '搜索关键词' },
-          resultIndex: { type: 'number', description: '搜索结果序号' },
+          searchQuery: { type: 'string', description: '搜索关键词', required: false },
+          resultIndex: { type: 'number', description: '搜索结果序号', required: false },
         },
+        required: [],
       },
       {
         skillId: 'a31a65fd-296a-4a9b-b4db-cbb8306296a6',
