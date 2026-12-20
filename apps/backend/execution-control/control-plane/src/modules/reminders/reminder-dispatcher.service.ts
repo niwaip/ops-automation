@@ -17,6 +17,8 @@ import {
   WECHAT_REQUEST_TIMEOUT_MS,
 } from './reminder.constants';
 
+const MAX_WECHAT_ATTEMPTS = Number(process.env.WECHAT_MAX_ATTEMPTS || 10);
+
 @Injectable()
 export class ReminderDispatcherService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ReminderDispatcherService.name);
@@ -103,6 +105,18 @@ export class ReminderDispatcherService implements OnModuleInit, OnModuleDestroy 
         data: { wechatLeaseUntil: new Date(Date.now() + WECHAT_DELIVERY_LEASE_MS) },
       });
       if (!claimed.count) continue;
+      const internalSecret =
+        process.env.INTERNAL_API_SHARED_SECRET || process.env.INTERNAL_API_SECRET || '';
+      if (!internalSecret && process.env.NODE_ENV === 'production') {
+        this.logger.warn(
+          `Skipping WeChat reminder delivery ${delivery.id}: INTERNAL_API_SHARED_SECRET is not configured`
+        );
+        await this.prisma.reminderDelivery.update({
+          where: { id: delivery.id },
+          data: { wechatLeaseUntil: null },
+        });
+        continue;
+      }
       try {
         await axios.post(`${getAuthServiceUrl()}/im-channels/internal/reminder`, {
           userId: delivery.userId,
@@ -110,7 +124,7 @@ export class ReminderDispatcherService implements OnModuleInit, OnModuleDestroy 
           idempotencyKey: delivery.id,
         }, {
           timeout: WECHAT_REQUEST_TIMEOUT_MS,
-          headers: { 'x-internal-auth': process.env.INTERNAL_API_SHARED_SECRET || process.env.INTERNAL_API_SECRET || '' },
+          headers: internalSecret ? { 'x-internal-auth': internalSecret } : undefined,
         });
         await this.prisma.reminderDelivery.update({
           where: { id: delivery.id },
@@ -118,11 +132,16 @@ export class ReminderDispatcherService implements OnModuleInit, OnModuleDestroy 
         });
       } catch (error) {
         const attempts = delivery.wechatAttempts + 1;
+        const exhausted = attempts >= MAX_WECHAT_ATTEMPTS;
         await this.prisma.reminderDelivery.update({
           where: { id: delivery.id },
           data: {
-            wechatStatus: 'retrying', wechatAttempts: attempts, wechatLeaseUntil: null,
-            wechatNextAttemptAt: new Date(Date.now() + Math.min(WECHAT_MAX_BACKOFF_MS, WECHAT_BASE_BACKOFF_MS * 2 ** Math.min(attempts, WECHAT_MAX_BACKOFF_POWER))),
+            wechatStatus: exhausted ? 'failed' : 'retrying',
+            wechatAttempts: attempts,
+            wechatLeaseUntil: null,
+            wechatNextAttemptAt: exhausted
+              ? null
+              : new Date(Date.now() + Math.min(WECHAT_MAX_BACKOFF_MS, WECHAT_BASE_BACKOFF_MS * 2 ** Math.min(attempts, WECHAT_MAX_BACKOFF_POWER))),
             wechatLastError: (error instanceof Error ? error.message : String(error)).slice(0, MAX_WECHAT_ERROR_LENGTH),
           },
         });

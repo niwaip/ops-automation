@@ -3,12 +3,20 @@
 import os
 import re
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from typing import List, Dict, Any, Optional
 from .telemetry import TelemetryStats, extract_dsh_markers, strip_dsh_markers
 from .runtime_policy import RuntimePolicy
 from .context_budget import ContextBudget
 from .tool_result import ToolResult, TextToolOutput
+from .tool_specs import (
+    collect_seen_web_urls,
+    deduplicate_web_search_text,
+    format_tool_call_signature,
+    get_tool_spec,
+)
 from .comparison_evidence import validate_execution_output
 from .action_protocol import has_explicit_reminder_intent, has_explicit_reminder_time
 from .analysis_semantics import analysis_domain_scope
@@ -78,10 +86,17 @@ def _append_blocked_tool_result(
     execution_evidence: Optional[List[ToolResult]],
     messages: List[Dict[str, Any]],
 ) -> None:
-    telemetry.record_tool_call(tool_name=canonical_name, params=params, status=status)
+    telemetry.record_tool_call(tool_name=canonical_name, params=params, status=status, tool_call_id=tool_call_id)
     if execution_evidence is not None:
         execution_evidence.append(result)
-        telemetry.record_execution_result(result)
+        telemetry.record_execution_result(result, tool_call_id=tool_call_id)
+    else:
+        telemetry.checkpoint('tool_completed', {
+            'status': result.status,
+            'error': result.error,
+            'provenance': result.provenance or {'tool': canonical_name, 'tool_call_id': tool_call_id},
+            'data_preview': str(result.data)[:4000],
+        })
     messages.append({
         "role": "tool",
         "tool_call_id": tool_call_id,
@@ -120,12 +135,19 @@ def dispatch_tool_calls(
         if allowed_tool_names is not None else None
     )
 
-    for tc in structured_calls:
+    # Pre-allocated slots keep tool_result ordering identical to model tool_calls
+    # even when read-only calls run concurrently.
+    prepared: List[Dict[str, Any]] = []
+    pending_parallel_indices: List[int] = []
+    batch_seen_sigs: List[str] = []
+
+    for idx, tc in enumerate(structured_calls):
         fn = tc.get("function", {})
         t_name = fn.get("name", "unknown")
         canonical_name = normalize_tool_name(t_name)
         t_args_raw = fn.get("arguments", "{}")
-        t_id = tc.get("id") or f"call_{round_idx}_{len(telemetry.tool_calls_detail) + 1}"
+        t_id = tc.get("id") or f"call_{round_idx}_{len(telemetry.tool_calls_detail) + idx + 1}"
+        spec = get_tool_spec(canonical_name, policy)
 
         # 1. Parse and validate JSON object arguments strictly before tool execution
         args_invalid_reason: Optional[str] = None
@@ -159,6 +181,7 @@ def dispatch_tool_calls(
                 params=t_params, status="blocked", telemetry=telemetry,
                 execution_evidence=execution_evidence, messages=messages,
             )
+            prepared.append({"done": True})
             continue
 
         if args_invalid_reason is not None:
@@ -171,6 +194,7 @@ def dispatch_tool_calls(
                 params={}, status="error", telemetry=telemetry,
                 execution_evidence=execution_evidence, messages=messages,
             )
+            prepared.append({"done": True})
             continue
 
         policy_violation = validate_skill_tool_call(canonical_name, t_params, active_skill_policy)
@@ -180,6 +204,7 @@ def dispatch_tool_calls(
                 params=t_params, status="blocked", telemetry=telemetry,
                 execution_evidence=execution_evidence, messages=messages,
             )
+            prepared.append({"done": True})
             continue
 
         clean_param = format_client_safe_tool_preview(canonical_name, t_params, preview_fn, policy.param_preview_chars)
@@ -202,13 +227,19 @@ def dispatch_tool_calls(
                     "【系统安全拦截】：当前任务为技术咨询与安装/配置方法说明，用户并未授权在沙箱环境中实际执行安装变更。"
                     "请立即停止在终端运行安装命令，直接根据已知技术规范与标准流程向用户输出完整详尽的安装方法说明与示例代码！"
                 )
-                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked")
+                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked", tool_call_id=t_id)
+                telemetry.checkpoint('tool_completed', {
+                    'status': 'blocked', 'error': None,
+                    'provenance': {'tool': canonical_name, 'round': round_idx, 'tool_call_id': t_id},
+                    'data_preview': tool_res,
+                })
                 messages.append({
                     "role": "tool",
                     "tool_call_id": t_id,
                     "name": t_name,
                     "content": tool_res
                 })
+                prepared.append({"done": True})
                 continue
 
         create_reminder_tools = {
@@ -231,23 +262,35 @@ def dispatch_tool_calls(
                     "【系统安全拦截】：用户当前提问并非设置或管理提醒的明确意图。沙箱严禁在未获明确授权时执行副作用提醒工具！"
                     "请直接向用户回复正文内容，不要调用提醒工具。"
                 )
-                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked")
+                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked", tool_call_id=t_id)
+                telemetry.checkpoint('tool_completed', {
+                    'status': 'blocked', 'error': None,
+                    'provenance': {'tool': canonical_name, 'round': round_idx, 'tool_call_id': t_id},
+                    'data_preview': tool_res,
+                })
                 messages.append({
                     "role": "tool",
                     "tool_call_id": t_id,
                     "name": t_name,
                     "content": tool_res
                 })
+                prepared.append({"done": True})
                 continue
             if canonical_name in create_reminder_tools and not has_explicit_reminder_time(last_user_prompt):
                 print(f"🛡️ [Harness Safety Guard] 阻断缺少用户时间依据的提醒创建: {canonical_name}", flush=True)
-                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked")
+                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="blocked", tool_call_id=t_id)
+                telemetry.checkpoint('tool_completed', {
+                    'status': 'blocked', 'error': None,
+                    'provenance': {'tool': canonical_name, 'round': round_idx, 'tool_call_id': t_id},
+                    'data_preview': 'missing_reminder_time',
+                })
                 messages.append({
                     "role": "tool",
                     "tool_call_id": t_id,
                     "name": t_name,
                     "content": "【系统安全拦截】：用户没有提供提醒时间或周期。请只追问必要时间，不得猜测并创建提醒。"
                 })
+                prepared.append({"done": True})
                 continue
 
         from .pdf_vision_crop import build_vision_cache_key, get_vision_view_cache
@@ -256,21 +299,34 @@ def dispatch_tool_calls(
         vision_cache = get_vision_view_cache() if view_cache_key is not None else None
         cached_vision_text = vision_cache.get(view_cache_key) if (vision_cache and view_cache_key is not None) else None
 
-        call_sig = f"{canonical_name}:{json.dumps(t_params, sort_keys=True, ensure_ascii=False, default=str)}"
+        call_sig = format_tool_call_signature(canonical_name, t_params)
         err_call_sig = f"err:{call_sig}"
-        is_idempotent_read = canonical_name in (
-            "read_skill", "read_workspace_file", "weather",
-            "web_search", "fetch_page", "scan_knowledge", "read_file", "inspect_spreadsheet_structure",
-            "aggregate_spreadsheet", "pdf_zone_extract"
-        )
         success_count = executed_calls_history.count(call_sig)
         error_count = executed_calls_history.count(err_call_sig)
+        duplicate_in_batch = spec.idempotent and call_sig in batch_seen_sigs
         should_intercept = (
-            (success_count >= 1 or error_count >= 2)
-            if is_idempotent_read
+            (success_count >= 1 or error_count >= 2 or duplicate_in_batch)
+            if spec.idempotent
             else ((success_count + error_count) >= 2)
         )
-        status = "blocked"
+
+        slot: Dict[str, Any] = {
+            "done": False,
+            "t_name": t_name,
+            "canonical_name": canonical_name,
+            "t_params": t_params,
+            "t_id": t_id,
+            "spec": spec,
+            "call_sig": call_sig,
+            "err_call_sig": err_call_sig,
+            "view_cache_key": view_cache_key,
+            "vision_cache": vision_cache,
+            "needs_exec": False,
+            "tool_res": None,
+            "status": "blocked",
+            "duration_ms": 0.0,
+        }
+
         if cached_vision_text is not None:
             print(f"♻️ [Harness Vision Cache] 工具 [{canonical_name}] 命中物理视图缓存，跳过重复识别", flush=True)
             cache_msg = (
@@ -278,7 +334,7 @@ def dispatch_tool_calls(
                 "如需读取局部单元格明细，请传入 crop_box=[x0,y0,x1,y1] 局部放大裁剪，或调用已激活技能的 extract/query 命令。】\n"
                 + cached_vision_text
             )
-            tool_res = TextToolOutput(
+            slot["tool_res"] = TextToolOutput(
                 cache_msg,
                 ToolResult.success(
                     data=cache_msg,
@@ -286,51 +342,112 @@ def dispatch_tool_calls(
                     provenance={"tool": canonical_name, "cached": True, "round": round_idx, "tool_call_id": t_id},
                 ),
             )
-            status = "cached"
-            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
+            slot["status"] = "cached"
         elif view_cache_key is not None and vision_cache is not None and vision_cache.failure_count(view_cache_key) >= 2:
             print(f"⚠️ [Harness Loop Intercept] 工具 [{canonical_name}] 同一物理视图连续失败多次，主动阻断", flush=True)
             err_msg = f"【系统提示】检测到该文件同一页/区域的视觉识别已连续失败多次，已阻断重复重试。请检查原件清晰度或切换局部裁剪区域。"
-            tool_res = TextToolOutput(
+            slot["tool_res"] = TextToolOutput(
                 err_msg,
-                ToolResult.error("vision_retry_exhausted", err_msg, provenance={"tool": canonical_name, "round": round_idx}),
+                ToolResult.error("vision_retry_exhausted", err_msg, provenance={"tool": canonical_name, "round": round_idx, "tool_call_id": t_id}),
             )
-            status = "loop_intercepted"
-            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
+            slot["status"] = "loop_intercepted"
         elif should_intercept:
             print(f"⚠️ [Harness Loop Intercept] 工具 [{canonical_name}] 已重复调用，主动阻断死循环", flush=True)
-            tool_res = f"【系统提示】检测到该工具 ({canonical_name}) 已调用过且参数完全一致。结果已在上方历史中，请立即停止重复调用，直接根据现有信息继续执行或给出最终回答。"
-            status = "loop_intercepted"
-            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
+            slot["tool_res"] = f"【系统提示】检测到该工具 ({canonical_name}) 已调用过且参数完全一致。结果已在上方历史中，请立即停止重复调用，直接根据现有信息继续执行或给出最终回答。"
+            slot["status"] = "loop_intercepted"
         else:
-            telemetry.checkpoint('tool_started', {'name': canonical_name, 'tool_call_id': t_id,
-                                                'round': round_idx})
-            try:
-                domain_scope = (analysis_domain_scope(last_user_prompt) if canonical_name in {
-                    'analyze_spreadsheet', 'aggregate_spreadsheet',
-                    'check_spreadsheet_equations', 'validate_spreadsheet_rows'} else nullcontext())
-                from .document_reading_budget import native_read_budget
-                with domain_scope, native_read_budget(policy.max_tool_result_chars):
-                    tool_res = execute_fn(canonical_name, t_params, deadline=deadline)
-                tool_res = validate_execution_output(last_user_prompt, tool_res)
-                status = "error" if error_fn(tool_res) else "success"
-                executed_calls_history.append(call_sig if status == "success" else err_call_sig)
-                if view_cache_key is not None and vision_cache is not None:
-                    if status == "success":
-                        rendered_view = tool_res.render_text() if isinstance(tool_res, ToolResult) else str(tool_res)
-                        vision_cache.put_success(view_cache_key, rendered_view)
-                    else:
-                        vision_cache.record_failure(view_cache_key)
-                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status)
-            except Exception as error:
-                executed_calls_history.append(err_call_sig)
-                if view_cache_key is not None and vision_cache is not None:
-                    vision_cache.record_failure(view_cache_key)
-                telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="error")
-                telemetry.record_execution_result(ToolResult.error(
+            slot["needs_exec"] = True
+            batch_seen_sigs.append(call_sig)
+            if spec.concurrency_safe:
+                pending_parallel_indices.append(idx)
+
+        prepared.append(slot)
+
+    def _run_slot(slot: Dict[str, Any]) -> None:
+        canonical_name = slot["canonical_name"]
+        t_params = slot["t_params"]
+        t_id = slot["t_id"]
+        telemetry.checkpoint('tool_started', {'name': canonical_name, 'tool_call_id': t_id, 'round': round_idx})
+        t0 = time.monotonic()
+        try:
+            domain_scope = (analysis_domain_scope(last_user_prompt) if canonical_name in {
+                'analyze_spreadsheet', 'aggregate_spreadsheet',
+                'check_spreadsheet_equations', 'validate_spreadsheet_rows'} else nullcontext())
+            from .document_reading_budget import native_read_budget
+            effective_read_budget = slot["spec"].max_output_chars or policy.max_tool_result_chars
+            with domain_scope, native_read_budget(effective_read_budget):
+                res = execute_fn(canonical_name, t_params, deadline=deadline)
+            res = validate_execution_output(last_user_prompt, res)
+            slot["tool_res"] = res
+            slot["status"] = "error" if error_fn(res) else "success"
+            slot["duration_ms"] = round((time.monotonic() - t0) * 1000, 2)
+        except Exception as error:
+            slot["exception"] = error
+            slot["status"] = "error"
+            slot["duration_ms"] = round((time.monotonic() - t0) * 1000, 2)
+
+    # Execute concurrency-safe read-only calls in parallel when a round contains >= 2 of them.
+    max_workers = max(1, int(getattr(policy, "max_parallel_read_tools", 4)))
+    if len(pending_parallel_indices) >= 2 and max_workers >= 2:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending_parallel_indices))) as pool:
+            futures = [pool.submit(_run_slot, prepared[i]) for i in pending_parallel_indices]
+            for fut in futures:
+                fut.result()
+    else:
+        for i in pending_parallel_indices:
+            _run_slot(prepared[i])
+
+    # Run remaining sequential/mutating calls in original order.
+    for i, slot in enumerate(prepared):
+        if slot.get("done") or not slot.get("needs_exec") or i in pending_parallel_indices:
+            continue
+        _run_slot(slot)
+
+    # Commit results atomically in original tool_call_id order.
+    seen_web_urls = collect_seen_web_urls(messages)
+    for slot in prepared:
+        if slot.get("done"):
+            continue
+        t_name = slot["t_name"]
+        canonical_name = slot["canonical_name"]
+        t_params = slot["t_params"]
+        t_id = slot["t_id"]
+        spec = slot["spec"]
+        status = slot["status"]
+
+        if "exception" in slot:
+            error = slot["exception"]
+            executed_calls_history.append(slot["err_call_sig"])
+            if slot["view_cache_key"] is not None and slot["vision_cache"] is not None:
+                slot["vision_cache"].record_failure(slot["view_cache_key"])
+            telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status="error", tool_call_id=t_id)
+            telemetry.record_execution_result(
+                ToolResult.error(
                     'tool_exception', str(error)[:4000],
-                    provenance={'tool': canonical_name, 'tool_call_id': t_id, 'round': round_idx}))
-                raise
+                    provenance={'tool': canonical_name, 'tool_call_id': t_id, 'round': round_idx},
+                ),
+                tool_call_id=t_id,
+            )
+            raise error
+
+        tool_res = slot["tool_res"]
+        if slot["needs_exec"]:
+            executed_calls_history.append(slot["call_sig"] if status == "success" else slot["err_call_sig"])
+            if slot["view_cache_key"] is not None and slot["vision_cache"] is not None:
+                if status == "success":
+                    rendered_view = tool_res.render_text() if isinstance(tool_res, ToolResult) else str(tool_res)
+                    slot["vision_cache"].put_success(slot["view_cache_key"], rendered_view)
+                else:
+                    slot["vision_cache"].record_failure(slot["view_cache_key"])
+
+        telemetry.record_tool_call(tool_name=canonical_name, params=t_params, status=status, tool_call_id=t_id)
+        if status == "loop_intercepted":
+            telemetry.checkpoint('tool_completed', {
+                'status': 'loop_intercepted',
+                'error': None,
+                'provenance': {'tool': canonical_name, 'round': round_idx, 'tool_call_id': t_id},
+                'data_preview': str(tool_res)[:500],
+            })
 
         print(f"✓ 工具 [{canonical_name}] 执行完成", flush=True)
         evidence = getattr(tool_res, "tool_result", None)
@@ -346,9 +463,11 @@ def dispatch_tool_calls(
                 evidence.provenance["round"] = round_idx
             evidence.provenance["tool_call_id"] = t_id
             evidence.provenance["execution_origin"] = "model_tool_call"
+            if slot["duration_ms"] > 0:
+                evidence.provenance["duration_ms"] = slot["duration_ms"]
         if execution_evidence is not None and isinstance(evidence, ToolResult):
             execution_evidence.append(evidence)
-            telemetry.record_execution_result(evidence)
+            telemetry.record_execution_result(evidence, tool_call_id=t_id)
 
         if status == "success" and isinstance(evidence, ToolResult) and isinstance(evidence.data, dict):
             if evidence.data.get("kind") == "spreadsheet_analysis":
@@ -360,6 +479,11 @@ def dispatch_tool_calls(
                     print(f"⚠️ [harvest_analytical_facts] Warning: {ex}", flush=True)
 
         tool_res_str = tool_res.render_text() if isinstance(tool_res, ToolResult) else str(tool_res)
+        if status == "success" and spec.dedup_urls:
+            tool_res_str, deduped_count = deduplicate_web_search_text(tool_res_str, seen_web_urls)
+            if deduped_count > 0 and isinstance(evidence, ToolResult) and evidence.provenance is not None:
+                evidence.provenance["deduped_urls"] = deduped_count
+
         for m, _, _ in extract_dsh_markers(tool_res_str, "OUTBOUND_FILE"):
             outbound_files.append(m.strip())
 
@@ -377,7 +501,8 @@ def dispatch_tool_calls(
         ):
             is_file_sent = True
 
-        clipped_tool_res = ContextBudget.clip_tool_result(tool_res, max_chars=policy.max_tool_result_chars)
+        max_result_chars = spec.max_output_chars or policy.max_tool_result_chars
+        clipped_tool_res = ContextBudget.clip_tool_result(tool_res_str, max_chars=max_result_chars)
         clean_tool_res = strip_dsh_markers(clipped_tool_res, ["REMINDER_CREATE", "REMINDER_UPDATE", "REMINDER_DELETE"]).strip()
         if not clean_tool_res:
             clean_tool_res = "（工具执行完成，无控制台输出）"

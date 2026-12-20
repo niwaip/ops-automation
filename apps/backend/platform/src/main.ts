@@ -22,8 +22,9 @@ async function bootstrap() {
     const backupUrlencodedParser = express.urlencoded({ extended: true, limit: backupLimit });
 
     app.use((req: any, res: any, next: any) => {
-      const url = req.originalUrl || req.url || '';
-      if (url.includes('/system/backup')) {
+      const rawUrl = req.originalUrl || req.url || '';
+      const pathname = rawUrl.split('?')[0];
+      if (pathname.startsWith('/system/backup') || pathname.startsWith('/api/system/backup')) {
         backupJsonParser(req, res, (err) => {
           if (err) return next(err);
           backupUrlencodedParser(req, res, next);
@@ -49,9 +50,15 @@ async function bootstrap() {
     );
 
     // Enable CORS
-    const corsOrigin = process.env.CORS_ORIGIN;
+    const corsOrigin = process.env.CORS_ORIGIN?.trim();
+    const isProduction = process.env.NODE_ENV === 'production';
     app.enableCors({
-      origin: corsOrigin && corsOrigin !== '*' ? corsOrigin.split(',') : true,
+      origin:
+        corsOrigin && corsOrigin !== '*'
+          ? corsOrigin.split(',').map((o) => o.trim()).filter(Boolean)
+          : isProduction
+            ? false
+            : true,
       methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
       credentials: true,
     });

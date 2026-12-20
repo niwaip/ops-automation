@@ -2,7 +2,7 @@ import { CanActivate,ExecutionContext,Injectable,Optional,UnauthorizedException 
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import * as crypto from 'crypto';
-import { IS_PUBLIC_KEY } from '../metadata/authz.constants';
+import { INTERNAL_ONLY_KEY, IS_PUBLIC_KEY } from '../metadata/authz.constants';
 
 const INTERNAL_ALLOWED_ROLES = new Set(['employee', 'manager', 'admin']);
 
@@ -28,32 +28,44 @@ export class JwtAuthGuard implements CanActivate {
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isInternalOnly = this.reflector.getAllAndOverride<boolean>(INTERNAL_ONLY_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
     ]);
 
     const request = context.switchToHttp().getRequest();
-    const authenticated = await this.tryAuthenticate(request);
+    const authMode = await this.tryAuthenticate(request);
+
+    if (isInternalOnly) {
+      if (authMode !== 'internal') {
+        throw new UnauthorizedException('Internal service authentication required');
+      }
+      return true;
+    }
 
     if (isPublic) {
       return true;
     }
 
-    if (!authenticated) {
+    if (!authMode) {
       throw new UnauthorizedException('Authorization header is required');
     }
 
     return true;
   }
 
-  private async tryAuthenticate(request: any): Promise<boolean> {
+  private async tryAuthenticate(request: any): Promise<'internal' | 'jwt' | false> {
     const isProduction = process.env.NODE_ENV === 'production';
     const internalSecret =
       process.env.INTERNAL_API_SHARED_SECRET ||
       process.env.INTERNAL_API_SECRET ||
       (!isProduction ? process.env.JWT_SECRET : undefined);
-    const internalAuth = request.headers['x-internal-auth'];
+    const internalAuth =
+      request.headers['x-internal-auth'] || request.headers['x-internal-secret'];
     const internalUserId = request.headers['x-user-id'];
     const internalUserRole = request.headers['x-user-role'];
     const internalUsername = request.headers['x-user-name'];
@@ -85,7 +97,7 @@ export class JwtAuthGuard implements CanActivate {
           role: safeRole,
           activeOrgId: null,
         };
-        return true;
+        return 'internal';
       }
     }
 
@@ -112,7 +124,7 @@ export class JwtAuthGuard implements CanActivate {
         role: payload.role,
         activeOrgId: payload.activeOrgId ?? null,
       };
-      return true;
+      return 'jwt';
     } catch {
       return false;
     }

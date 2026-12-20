@@ -137,7 +137,15 @@ export class CoordinationAttachmentStorageService {
     fileName: string;
     mimeType: string;
   }> {
-    const metaPath = path.join(this.storageDir, `${attachmentId}.meta.json`);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(attachmentId || '')) {
+      throw new NotFoundException(`非法协同附件标识: ${attachmentId}`);
+    }
+
+    const baseDir = path.resolve(this.storageDir);
+    const metaPath = path.resolve(baseDir, `${attachmentId}.meta.json`);
+    if (!metaPath.startsWith(`${baseDir}${path.sep}`)) {
+      throw new NotFoundException(`非法协同附件路径: ${attachmentId}`);
+    }
     let meta: StoredAttachmentMeta | null = null;
 
     if (fs.existsSync(metaPath)) {
@@ -149,23 +157,29 @@ export class CoordinationAttachmentStorageService {
       }
     }
 
-    if (meta && meta.storagePath && fs.existsSync(meta.storagePath)) {
-      const buffer = await fs.promises.readFile(meta.storagePath);
-      return {
-        buffer,
-        fileName: meta.fileName,
-        mimeType: meta.mimeType,
-      };
+    if (meta && meta.storagePath) {
+      const resolvedMetaPath = path.resolve(meta.storagePath);
+      if (resolvedMetaPath.startsWith(`${baseDir}${path.sep}`) && fs.existsSync(resolvedMetaPath)) {
+        const buffer = await fs.promises.readFile(resolvedMetaPath);
+        return {
+          buffer,
+          fileName: meta.fileName,
+          mimeType: meta.mimeType,
+        };
+      }
     }
 
     // 若元数据不存在，直接按前缀查找匹配文件
-    const files = await fs.promises.readdir(this.storageDir);
+    const files = await fs.promises.readdir(baseDir);
     const match = files.find((f) => f.startsWith(`${attachmentId}_`));
     if (!match) {
       throw new NotFoundException(`未找到协同附件: ${attachmentId}`);
     }
 
-    const filePath = path.join(this.storageDir, match);
+    const filePath = path.resolve(baseDir, match);
+    if (!filePath.startsWith(`${baseDir}${path.sep}`)) {
+      throw new NotFoundException(`未找到协同附件: ${attachmentId}`);
+    }
     const buffer = await fs.promises.readFile(filePath);
     const fileName = match.slice(attachmentId.length + 1);
 

@@ -51,33 +51,20 @@ export class BrowserArtifactCleanupService implements OnModuleInit, OnModuleDest
     let scannedCount = 0;
 
     try {
-      await fs.access(this.artifactDir);
-    } catch {
-      // Directory doesn't exist yet, nothing to clean
-      return { removedCount: 0, scannedCount: 0 };
-    }
-
-    try {
-      const entries = await fs.readdir(this.artifactDir, { withFileTypes: true });
-
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        scannedCount++;
-
-        const filePath = path.join(this.artifactDir, entry.name);
+      const targetDirs = Array.from(
+        new Set([this.artifactDir, path.join(process.cwd(), '.playwright-cli')])
+      );
+      for (const dir of targetDirs) {
         try {
-          const stats = await fs.stat(filePath);
-          const ageMs = now - stats.mtimeMs;
-
-          if (ageMs > maxAgeMs) {
-            await fs.unlink(filePath);
-            removedCount++;
-          }
+          await fs.access(dir);
         } catch {
-          // File might have been removed concurrently
+          continue;
         }
+        await this.cleanDirectory(dir, maxAgeMs, now, (r, s) => {
+          removedCount += r;
+          scannedCount += s;
+        });
       }
-
       if (removedCount > 0) {
         this.logger.log(`Pruned ${removedCount} expired artifacts (scanned: ${scannedCount}, retention: ${retentionHours}h)`);
       }
@@ -86,5 +73,31 @@ export class BrowserArtifactCleanupService implements OnModuleInit, OnModuleDest
     }
 
     return { removedCount, scannedCount };
+  }
+
+  private async cleanDirectory(
+    dir: string,
+    maxAgeMs: number,
+    now: number,
+    onResult: (removed: number, scanned: number) => void
+  ): Promise<void> {
+    let removed = 0;
+    let scanned = 0;
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      scanned++;
+      const filePath = path.join(dir, entry.name);
+      try {
+        const stats = await fs.stat(filePath);
+        if (now - stats.mtimeMs > maxAgeMs) {
+          await fs.unlink(filePath);
+          removed++;
+        }
+      } catch {
+        // File might have been removed concurrently
+      }
+    }
+    onResult(removed, scanned);
   }
 }

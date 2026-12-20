@@ -23,6 +23,91 @@ else
 end
 `;
 
+// Lua script: atomically acquire a per-session lock plus a bounded per-user active slot.
+// Returns: 1 = acquired, 0 = per-user concurrency limit reached, -1 = same session already running.
+const ACQUIRE_SESSION_SLOT_SCRIPT = `
+local sessionKey = KEYS[1]
+local activeKey = KEYS[2]
+local token = ARGV[1]
+local ttlSeconds = tonumber(ARGV[2])
+local maxConcurrent = tonumber(ARGV[3])
+local nowMs = tonumber(ARGV[4])
+local expireMs = nowMs + (ttlSeconds * 1000)
+
+redis.call('ZREMRANGEBYSCORE', activeKey, '-inf', nowMs)
+local activeCount = redis.call('ZCARD', activeKey)
+if activeCount >= maxConcurrent then
+    return 0
+end
+
+local locked = redis.call('SET', sessionKey, token, 'EX', ttlSeconds, 'NX')
+if not locked then
+    return -1
+end
+
+redis.call('ZADD', activeKey, expireMs, token)
+redis.call('EXPIRE', activeKey, ttlSeconds + 60)
+return 1
+`;
+
+// Lua script: extend both the per-session lock and its slot lease in the active ZSET.
+const EXTEND_SESSION_SLOT_SCRIPT = `
+local sessionKey = KEYS[1]
+local activeKey = KEYS[2]
+local token = ARGV[1]
+local ttlSeconds = tonumber(ARGV[2])
+local nowMs = tonumber(ARGV[3])
+local expireMs = nowMs + (ttlSeconds * 1000)
+
+if redis.call('GET', sessionKey) == token then
+    redis.call('EXPIRE', sessionKey, ttlSeconds)
+    redis.call('ZADD', activeKey, expireMs, token)
+    redis.call('EXPIRE', activeKey, ttlSeconds + 60)
+    return 1
+else
+    return 0
+end
+`;
+
+// Lua script: release the per-session lock (if owned) and remove the slot token from the active ZSET.
+const RELEASE_SESSION_SLOT_SCRIPT = `
+local sessionKey = KEYS[1]
+local activeKey = KEYS[2]
+local token = ARGV[1]
+
+local released = 0
+if redis.call('GET', sessionKey) == token then
+    redis.call('DEL', sessionKey)
+    released = 1
+end
+redis.call('ZREM', activeKey, token)
+return released
+`;
+
+// Lua script: prune expired leases and return active session count for a user.
+const COUNT_ACTIVE_SLOTS_SCRIPT = `
+local activeKey = KEYS[1]
+local nowMs = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', activeKey, '-inf', nowMs)
+return redis.call('ZCARD', activeKey)
+`;
+
+export function resolveMaxConcurrentSandboxExecutions(): number {
+  const raw = parseInt(process.env.USER_SANDBOX_MAX_CONCURRENT_EXECUTIONS || '3', 10);
+  if (!Number.isFinite(raw) || raw < 1) {
+    return 3;
+  }
+  return Math.min(raw, 16);
+}
+
+export interface SandboxSessionLockResult {
+  success: boolean;
+  token: string;
+  waitedMs?: number;
+  aborted?: boolean;
+  conflictReason?: 'session_busy' | 'user_concurrency_limit';
+}
+
 export interface LockAcquireResult {
   success: boolean;
   session_id: string;
@@ -125,6 +210,135 @@ export class LockService {
   async getLockTTL(userId: string): Promise<number> {
     const lockKey = `lock:profile:${userId}`;
     return this.redisService.ttl(lockKey);
+  }
+
+  /**
+   * Acquire a per-session exclusive lock plus a bounded per-user active slot so
+   * different sessions (e.g. Web research + WeChat weather) can run in parallel
+   * while concurrent turns in the same session remain strictly serialized.
+   */
+  async acquireSandboxSessionLock(
+    userId: string,
+    sessionId: string,
+    ttlSeconds: number = 420,
+    waitTimeoutSeconds: number = 35,
+    maxConcurrent: number = resolveMaxConcurrentSandboxExecutions(),
+    onWaiting?: (waitedMs: number) => void,
+    signal?: AbortSignal
+  ): Promise<SandboxSessionLockResult> {
+    const canonicalUserId = (userId || '').trim().toLowerCase();
+    const canonicalSessionId = (sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const sessionKey = `lock:sandbox:session:${canonicalUserId}:${canonicalSessionId}`;
+    const activeKey = `lock:sandbox:active:${canonicalUserId}`;
+    const token = uuidv4();
+    const startTime = Date.now();
+    const maxWaitMs = Math.max(0, waitTimeoutSeconds * 1000);
+    const pollIntervalMs = 500;
+    const boundedMax = Math.max(1, maxConcurrent);
+    let hasNotifiedWaiting = false;
+
+    for (;;) {
+      if (signal?.aborted) {
+        const elapsed = Date.now() - startTime;
+        this.logger.log(
+          `Sandbox session lock wait aborted for [${canonicalUserId}/${canonicalSessionId}] after ${elapsed}ms`
+        );
+        return { success: false, token: '', waitedMs: elapsed, aborted: true };
+      }
+
+      const code = await this.redisService.eval(
+        ACQUIRE_SESSION_SLOT_SCRIPT,
+        [sessionKey, activeKey],
+        [token, String(ttlSeconds), String(boundedMax), String(Date.now())]
+      );
+
+      if (code === 1) {
+        if (signal?.aborted) {
+          await this.releaseSandboxSessionLock(canonicalUserId, canonicalSessionId, token).catch(() => {});
+          return { success: false, token: '', waitedMs: Date.now() - startTime, aborted: true };
+        }
+        const waitedMs = Date.now() - startTime;
+        this.logger.log(
+          `Sandbox session lock acquired for [${canonicalUserId}/${canonicalSessionId}], token=${token}, waitedMs=${waitedMs}`
+        );
+        return { success: true, token, waitedMs };
+      }
+
+      const conflictReason: 'session_busy' | 'user_concurrency_limit' =
+        code === -1 ? 'session_busy' : 'user_concurrency_limit';
+      const elapsed = Date.now() - startTime;
+      if (elapsed >= maxWaitMs) {
+        this.logger.warn(
+          `Sandbox session lock conflict (${conflictReason}) for [${canonicalUserId}/${canonicalSessionId}] after waiting ${elapsed}ms`
+        );
+        return { success: false, token: '', waitedMs: elapsed, conflictReason };
+      }
+
+      if (!hasNotifiedWaiting && onWaiting) {
+        hasNotifiedWaiting = true;
+        try {
+          onWaiting(elapsed);
+        } catch {
+          // ignore callback error
+        }
+      }
+
+      const sleepTime = Math.min(pollIntervalMs, maxWaitMs - elapsed);
+      await new Promise((resolve) => setTimeout(resolve, sleepTime));
+    }
+  }
+
+  async extendSandboxSessionLock(
+    userId: string,
+    sessionId: string,
+    token: string,
+    ttlSeconds: number
+  ): Promise<boolean> {
+    const canonicalUserId = (userId || '').trim().toLowerCase();
+    const canonicalSessionId = (sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const sessionKey = `lock:sandbox:session:${canonicalUserId}:${canonicalSessionId}`;
+    const activeKey = `lock:sandbox:active:${canonicalUserId}`;
+    return (
+      (await this.redisService.eval(
+        EXTEND_SESSION_SLOT_SCRIPT,
+        [sessionKey, activeKey],
+        [token, String(ttlSeconds), String(Date.now())]
+      )) === 1
+    );
+  }
+
+  async releaseSandboxSessionLock(
+    userId: string,
+    sessionId: string,
+    token: string
+  ): Promise<boolean> {
+    const canonicalUserId = (userId || '').trim().toLowerCase();
+    const canonicalSessionId = (sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const sessionKey = `lock:sandbox:session:${canonicalUserId}:${canonicalSessionId}`;
+    const activeKey = `lock:sandbox:active:${canonicalUserId}`;
+    const released =
+      (await this.redisService.eval(
+        RELEASE_SESSION_SLOT_SCRIPT,
+        [sessionKey, activeKey],
+        [token]
+      )) === 1;
+    if (released) {
+      this.logger.log(
+        `Sandbox session lock released for [${canonicalUserId}/${canonicalSessionId}]`
+      );
+    }
+    return released;
+  }
+
+  async hasActiveSandboxSessions(userId: string): Promise<boolean> {
+    const canonicalUserId = (userId || '').trim().toLowerCase();
+    const activeKey = `lock:sandbox:active:${canonicalUserId}`;
+    const count = await this.redisService.eval(
+      COUNT_ACTIVE_SLOTS_SCRIPT,
+      [activeKey],
+      [String(Date.now())]
+    );
+    return count > 0;
   }
 
   /**

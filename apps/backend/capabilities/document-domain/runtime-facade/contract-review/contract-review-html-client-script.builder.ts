@@ -23,6 +23,15 @@ export interface BuildClientScriptInput {
   clauses?: Array<{ index: number; title: string; clauseNumber?: string }>;
 }
 
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 /**
  * Builds the client-side JavaScript for the interactive contract review report.
  */
@@ -31,15 +40,15 @@ export function buildContractReviewClientScript(input: BuildClientScriptInput): 
 
   return `
   <script>
-    const currentRuleSetId = ${JSON.stringify(ruleSetInfo?.ruleSetId || 'contract-review/nda')};
-    const currentRuleSetVersion = ${JSON.stringify(ruleSetInfo?.ruleSetVersion || '1.0.0')};
-    const currentRuleSetDigest = ${JSON.stringify(ruleSetInfo?.ruleSetDigest || '')};
-    const currentExecutionId = ${JSON.stringify(input.executionId || '')};
-    const currentArtifactId = ${JSON.stringify(input.artifactId || '')};
-    const currentSourceDocumentVersion = ${JSON.stringify(input.sourceDocumentVersion || '')};
-    const currentSourceAttachmentId = ${JSON.stringify(input.sourceAttachmentId || '')};
-    const currentSourceDocumentHash = ${JSON.stringify(input.sourceDocumentHash || '')};
-    const allClauses = ${JSON.stringify(
+    const currentRuleSetId = ${safeInlineJson(ruleSetInfo?.ruleSetId || 'contract-review/nda')};
+    const currentRuleSetVersion = ${safeInlineJson(ruleSetInfo?.ruleSetVersion || '1.0.0')};
+    const currentRuleSetDigest = ${safeInlineJson(ruleSetInfo?.ruleSetDigest || '')};
+    const currentExecutionId = ${safeInlineJson(input.executionId || '')};
+    const currentArtifactId = ${safeInlineJson(input.artifactId || '')};
+    const currentSourceDocumentVersion = ${safeInlineJson(input.sourceDocumentVersion || '')};
+    const currentSourceAttachmentId = ${safeInlineJson(input.sourceAttachmentId || '')};
+    const currentSourceDocumentHash = ${safeInlineJson(input.sourceDocumentHash || '')};
+    const allClauses = ${safeInlineJson(
       (input.clauses || []).map((c) => ({
         clauseIndex: c.index,
         title: c.title,
@@ -50,7 +59,7 @@ export function buildContractReviewClientScript(input: BuildClientScriptInput): 
     let visibleFindingIds = [];
     const viewedFindingIds = new Set();
     const stagedComments = [];
-    const allFindings = ${JSON.stringify(
+    const allFindings = ${safeInlineJson(
       findings.map((f) => ({
         id: f.id,
         clauseIndex: f.clauseIndex ?? -1,
@@ -91,9 +100,9 @@ export function buildContractReviewClientScript(input: BuildClientScriptInput): 
     ${buildTocAndLangScript()}
     const setLanguageMode = setBilingualMode;
 
-    const docxCommentsData = ${JSON.stringify(comments)};
+    const docxCommentsData = ${safeInlineJson(comments)};
     let currentWorkbenchMode = 'findings';
-    let visibleCommentIds = ${JSON.stringify(comments.map((c) => c.id))};
+    let visibleCommentIds = ${safeInlineJson(comments.map((c) => c.id))};
     let activeCommentIndex = 0;
 
     function switchWorkbenchMode(mode) {

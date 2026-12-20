@@ -30,6 +30,13 @@ export class PlatformIdentityAccessAuthRepository implements IdentityAccessAuthR
     });
   }
 
+  async updatePasswordHash(userId: string, passwordHash: string): Promise<void> {
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash },
+    });
+  }
+
   async createUser(input: {
     username: string;
     passwordHash: string;

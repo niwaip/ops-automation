@@ -200,6 +200,17 @@ export class ActivityExecutionService {
     return this.getSandboxAgentUrl();
   }
 
+  private getInternalAuthHeaders(): Record<string, string> {
+    const secret =
+      process.env.INTERNAL_API_SHARED_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      (process.env.NODE_ENV !== 'production' ? 'ops_internal_shared_secret_change_me' : '');
+    return {
+      'Content-Type': 'application/json',
+      ...(secret ? { 'x-internal-auth': secret } : {}),
+    };
+  }
+
   private async executeCodeViaValidationWorker(
     agentUrl: string,
     code: string,
@@ -233,9 +244,7 @@ export class ActivityExecutionService {
       },
       {
         timeout: timeoutMs,
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: this.getInternalAuthHeaders(),
       }
     );
 
@@ -302,9 +311,7 @@ export class ActivityExecutionService {
         },
         {
           timeout: timeoutMs,
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: this.getInternalAuthHeaders(),
         }
       );
 
@@ -388,9 +395,7 @@ export class ActivityExecutionService {
 
     const response = await fetch(`${sandboxUrl}/execute/stream`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: this.getInternalAuthHeaders(),
       body: JSON.stringify({
         code,
         fn_name: fn,

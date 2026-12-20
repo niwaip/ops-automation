@@ -7,9 +7,37 @@ import { ReportTemplateDTO, ReportSection, AIAnalysisResult, StepResult } from '
 export class AnalyzerService {
   private readonly logger = new Logger(AnalyzerService.name);
   private readonly aiOrchestratorUrl: string;
+  private cachedModels: { items: Array<{ id: string; status: string }>; expiresAt: number } | null = null;
+  private static readonly MODELS_CACHE_TTL_MS = 60_000;
 
   constructor() {
     this.aiOrchestratorUrl = getAiOrchestratorUrl();
+  }
+
+  private getInternalAuthHeaders(): Record<string, string> | undefined {
+    const secret =
+      process.env.INTERNAL_API_SHARED_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      (process.env.NODE_ENV !== 'production' ? 'ops_internal_shared_secret_change_me' : '');
+    return secret ? { 'x-internal-auth': secret } : undefined;
+  }
+
+  private async getAvailableModels(): Promise<Array<{ id: string; status: string }>> {
+    if (this.cachedModels && Date.now() < this.cachedModels.expiresAt) {
+      return this.cachedModels.items;
+    }
+    const modelsResponse = await axios.get<{ models: Array<{ id: string; status: string }> }>(
+      `${this.aiOrchestratorUrl}/ai/models`,
+      {
+        timeout: 10000,
+        headers: this.getInternalAuthHeaders(),
+      }
+    );
+    const items = modelsResponse.data?.models || [];
+    if (items.length > 0) {
+      this.cachedModels = { items, expiresAt: Date.now() + AnalyzerService.MODELS_CACHE_TTL_MS };
+    }
+    return items;
   }
 
   async analyzeSections(
@@ -125,11 +153,8 @@ export class AnalyzerService {
     aiConfig?: ReportTemplateDTO['ai_config']
   ): Promise<{ content: string; confidence?: number; tokens_used?: number }> {
     try {
-      // Get available models
-      const modelsResponse = await axios.get<{ models: Array<{ id: string; status: string }> }>(
-        `${this.aiOrchestratorUrl}/ai/models`
-      );
-      const models = modelsResponse.data?.models || [];
+      // Get available models (cached to avoid N+1 fetches per section)
+      const models = await this.getAvailableModels();
 
       if (!models || models.length === 0) {
         throw new Error('No AI models available');
@@ -148,10 +173,11 @@ export class AnalyzerService {
 
       // Test/call the model
       const testResponse = await axios.post<{ success: boolean; response?: string; error?: string }>(
-        `${this.aiOrchestratorUrl}/ai/models/${modelId}/test`,
+        `${this.aiOrchestratorUrl}/ai/models/${encodeURIComponent(modelId)}/test`,
         { prompt },
         {
           timeout: 60000,
+          headers: this.getInternalAuthHeaders(),
         }
       );
 

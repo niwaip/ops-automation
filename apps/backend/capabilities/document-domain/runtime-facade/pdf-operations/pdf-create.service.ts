@@ -4,8 +4,8 @@ import { PDFDocument as LibPDFDocument } from 'pdf-lib';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { exec } from 'child_process';
-import { randomUUID } from 'crypto';
+import { execFile } from 'child_process';
+import { createHash, randomUUID } from 'crypto';
 import axios from 'axios';
 import { PdfArtifactStorageService } from './pdf-artifact-storage.service';
 import { containsCjkText, resolveCjkPdfFont, type ResolvedPdfFont } from './pdf-font-resolver';
@@ -78,7 +78,11 @@ export class PdfCreateService {
           timeout: 15000,
         });
         if (res.data) {
-          docxBuffer = Buffer.from(res.data as ArrayBuffer);
+          const arrBuf = res.data as ArrayBuffer;
+          if (arrBuf.byteLength > 50 * 1024 * 1024) {
+            throw new BadRequestException('下载的 DOCX 文件超过 50MB 安全限制');
+          }
+          docxBuffer = Buffer.from(arrBuf);
         }
       } catch (err: any) {
         this.logger.error(`Failed to fetch sourceDocxUrl: ${err.message}`);
@@ -126,10 +130,16 @@ export class PdfCreateService {
       }
     }
 
+    const docxSha256 = createHash('sha256').update(docxBuffer).digest('hex');
+    const certDigest = certBlocks
+      ? createHash('sha256').update(JSON.stringify(certBlocks)).digest('hex')
+      : '';
     const requestDigest = computePdfRequestDigest([
-      'pdf-faithful-convert-v1',
+      'pdf-faithful-convert-v2',
       idempotencyKey,
       input.fileName || 'document.pdf',
+      docxSha256,
+      certDigest,
     ]);
 
     const stored = await this.storage.store({
@@ -168,15 +178,28 @@ export class PdfCreateService {
     await fs.promises.writeFile(inputDocxPath, docxBuffer);
 
     try {
-      const cmd = `"${libreOfficePath}" -env:UserInstallation="file://${profileDir}" --headless --convert-to pdf:writer_pdf_Export --outdir "${tmpDir}" "${inputDocxPath}"`;
+      const args = [
+        `-env:UserInstallation=file://${profileDir}`,
+        '--headless',
+        '--convert-to',
+        'pdf:writer_pdf_Export',
+        '--outdir',
+        tmpDir,
+        inputDocxPath,
+      ];
       await new Promise<void>((resolve, reject) => {
-        exec(cmd, { timeout: 60000, env: { ...process.env, LANG: 'zh_CN.UTF-8' } }, (error, stdout, stderr) => {
-          if (error) {
-            reject(new Error(`LibreOffice conversion failed: ${error.message} (stdout: ${stdout}, stderr: ${stderr})`));
-          } else {
-            resolve();
+        execFile(
+          libreOfficePath,
+          args,
+          { timeout: 60000, env: { ...process.env, LANG: 'zh_CN.UTF-8' } },
+          (error, stdout, stderr) => {
+            if (error) {
+              reject(new Error(`LibreOffice conversion failed: ${error.message} (stdout: ${stdout}, stderr: ${stderr})`));
+            } else {
+              resolve();
+            }
           }
-        });
+        );
       });
 
       const files = await fs.promises.readdir(tmpDir);

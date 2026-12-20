@@ -535,6 +535,14 @@ def cmd_run(args):
         messages.append({'role': 'system', 'content': task_context})
 
     from .prompt_builder import get_current_timestamp_str
+    prefetched_calls = [
+        {
+            "tool": (getattr(r, "provenance", None) or {}).get("tool"),
+            "params": (getattr(r, "provenance", None) or {}).get("params") or {},
+        }
+        for r in (getattr(retrieval, "web_receipts", None) or [])
+        if getattr(r, "is_success", False) and (getattr(r, "provenance", None) or {}).get("tool")
+    ]
     user_turn_text = build_user_turn(
         prompt=prompt,
         session_files=session_files,
@@ -560,6 +568,7 @@ def cmd_run(args):
         available_tool_names=[t['function']['name'] for t in active_tools],
         deliverables=skill_res.deliverables,
         requires_execution=bool(skill_res.requires_execution),
+        prefetched_calls=prefetched_calls,
     )
     user_message_content: Any = (
         [{"type": "text", "text": user_turn_text}, *multimodal_image_parts]
@@ -594,10 +603,21 @@ def cmd_run(args):
         personal_receipt = adapt_tool_output(knowledge_context)
         personal_receipt.provenance = {'tool': 'scan_knowledge', 'phase': 'prefetch'}
         retrieval_evidence.append(personal_receipt)
-    if search_context:
+    web_receipts = list(getattr(retrieval, "web_receipts", None) or [])
+    if web_receipts:
+        for receipt in web_receipts:
+            prov = getattr(receipt, "provenance", None) or {}
+            actual_tool = str(prov.get("tool") or "web_search")
+            actual_params = prov.get("params") if isinstance(prov.get("params"), dict) else {"query": search_prompt}
+            retrieval_evidence.append(receipt)
+            # direct fetch_page receipts are already logged inside retrieval_workflow.
+            if not (actual_tool == "fetch_page" and prov.get("phase") == "prefetch"):
+                telemetry.record_tool_call(actual_tool, actual_params, receipt.status)
+            telemetry.record_execution_result(receipt)
+    elif search_context:
         from .tool_result import adapt_tool_output
         receipt = adapt_tool_output(search_context)
-        receipt.provenance = {"tool": "web_search", "phase": "prefetch"}
+        receipt.provenance = {"tool": "web_search", "params": {"query": search_prompt}, "phase": "prefetch"}
         retrieval_evidence.append(receipt)
         telemetry.record_tool_call("web_search", {"query": search_prompt}, receipt.status)
         telemetry.record_execution_result(receipt)

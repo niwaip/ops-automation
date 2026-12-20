@@ -22,7 +22,6 @@ export const DEFAULT_DB_METRICS_CACHE_TTL_MS = 30_000;
 export class MetricsService {
   private readonly logger = new Logger(MetricsService.name);
   private requestCounts: Map<string, number> = new Map();
-  private requestDurationSum: Map<string, number> = new Map();
   private totalRequests = 0;
   private cachedDbMetrics: CachedDbMetrics | null = null;
   private inFlightDbMetricsPromise: Promise<CachedDbMetrics> | null = null;
@@ -38,9 +37,6 @@ export class MetricsService {
     this.totalRequests++;
     const key = `${metric.method}_${metric.statusCode}`;
     this.requestCounts.set(key, (this.requestCounts.get(key) || 0) + 1);
-
-    const pathKey = metric.path.split('?')[0];
-    this.requestDurationSum.set(pathKey, (this.requestDurationSum.get(pathKey) || 0) + metric.durationMs);
   }
 
   clearDbMetricsCache(): void {

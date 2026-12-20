@@ -15,7 +15,7 @@ import {
 } from './user-sandbox.interface';
 import { UserSandboxStorageService } from './user-sandbox-storage.service';
 import { UserSandboxContainerService } from './user-sandbox-container.service';
-import { LockService } from '../lock/lock.service';
+import { LockService, resolveMaxConcurrentSandboxExecutions } from '../lock/lock.service';
 import { ExecutionWatchdog } from './execution-watchdog';
 
 const MAX_SANDBOX_OUTPUT_BYTES = 1024 * 1024; // 1MB 硬上限，防止进程大输出拖死 NodeJS 主进程
@@ -29,7 +29,7 @@ export type SandboxExecutorFn = (
 @Injectable()
 export class UserSandboxHarnessService {
   private readonly logger = new Logger(UserSandboxHarnessService.name);
-  private readonly activeLockOwners = new Map<string, { sessionId: string; token: string }>();
+  private readonly activeSessionOwners = new Map<string, Map<string, string>>();
 
   constructor(
     private readonly storageService: UserSandboxStorageService,
@@ -42,7 +42,32 @@ export class UserSandboxHarnessService {
    */
   isUserExecuting(userId: string): boolean {
     const sanitized = this.storageService.sanitizeUserId(userId);
-    return this.activeLockOwners.has(sanitized);
+    const sessions = this.activeSessionOwners.get(sanitized);
+    return Boolean(sessions && sessions.size > 0);
+  }
+
+  private trackSessionOwner(userId: string, sessionId: string, token: string): void {
+    let sessions = this.activeSessionOwners.get(userId);
+    if (!sessions) {
+      sessions = new Map<string, string>();
+      this.activeSessionOwners.set(userId, sessions);
+    }
+    sessions.set(sessionId, token);
+  }
+
+  private untrackSessionOwner(userId: string, sessionId: string, token: string): void {
+    const sessions = this.activeSessionOwners.get(userId);
+    if (!sessions) return;
+    if (sessions.get(sessionId) === token) {
+      sessions.delete(sessionId);
+    }
+    if (sessions.size === 0) {
+      this.activeSessionOwners.delete(userId);
+    }
+  }
+
+  private isSessionOwner(userId: string, sessionId: string, token: string): boolean {
+    return this.activeSessionOwners.get(userId)?.get(sessionId) === token;
   }
 
   /**
@@ -289,22 +314,46 @@ export class UserSandboxHarnessService {
     let renewal: ReturnType<typeof setInterval> | undefined;
 
     let lockToken: string | null = null;
+    let usingSessionLock = false;
     if (this.lockService) {
       const ttlSeconds = 420;
       const waitTimeoutSeconds =
         typeof options?.waitTimeoutSeconds === 'number'
           ? options.waitTimeoutSeconds
           : 35;
-      const lockResult = await this.lockService.acquireSandboxLock(
-        sanitizedUserId,
-        ttlSeconds,
-        waitTimeoutSeconds,
-        options?.onWaiting,
-        options?.signal
-      );
+      const maxConcurrent = resolveMaxConcurrentSandboxExecutions();
+      usingSessionLock = typeof this.lockService.acquireSandboxSessionLock === 'function';
+      const lockResult = usingSessionLock
+        ? await this.lockService.acquireSandboxSessionLock(
+            sanitizedUserId,
+            sanitizedSessionId,
+            ttlSeconds,
+            waitTimeoutSeconds,
+            maxConcurrent,
+            options?.onWaiting,
+            options?.signal
+          )
+        : await this.lockService.acquireSandboxLock(
+            sanitizedUserId,
+            ttlSeconds,
+            waitTimeoutSeconds,
+            options?.onWaiting,
+            options?.signal
+          );
       if (!lockResult.success) {
         if ((lockResult as any).aborted || options?.signal?.aborted) {
           throw new ConflictException('沙箱排队请求已取消。');
+        }
+        const conflictReason = (lockResult as any).conflictReason;
+        if (conflictReason === 'session_busy') {
+          throw new ConflictException(
+            `当前会话正在执行前序任务，排队等待超时（${waitTimeoutSeconds}秒）。请稍候再试，或点击“停止”后再试。`
+          );
+        }
+        if (conflictReason === 'user_concurrency_limit') {
+          throw new ConflictException(
+            `个人沙箱当前并发任务已满（上限 ${maxConcurrent}），排队等待超时（${waitTimeoutSeconds}秒）。请稍候再试，或在其它会话中点击“停止”后再试。`
+          );
         }
         throw new ConflictException(
           `个人沙箱正在执行前序任务，排队等待超时（${waitTimeoutSeconds}秒）。请稍候再试，或在前一会话中点击“停止”后再试。`
@@ -317,21 +366,20 @@ export class UserSandboxHarnessService {
         renewing = true;
         try {
           this.containerService.recordActivity(sanitizedUserId);
-          if (!await this.lockService!.extendSandboxLock(sanitizedUserId, lockToken!, ttlSeconds) &&
-              this.activeLockOwners.get(sanitizedUserId)?.token === lockToken) {
+          const extended = usingSessionLock && typeof this.lockService!.extendSandboxSessionLock === 'function'
+            ? await this.lockService!.extendSandboxSessionLock(sanitizedUserId, sanitizedSessionId, lockToken!, ttlSeconds)
+            : await this.lockService!.extendSandboxLock(sanitizedUserId, lockToken!, ttlSeconds);
+          if (!extended && this.isSessionOwner(sanitizedUserId, sanitizedSessionId, lockToken!)) {
             await this.stopSandboxExecution(sanitizedUserId, sanitizedSessionId);
           }
         } catch (error: any) {
           this.logger.error(`Sandbox lock renewal failed: ${error.message}`);
-          if (this.activeLockOwners.get(sanitizedUserId)?.token === lockToken)
+          if (this.isSessionOwner(sanitizedUserId, sanitizedSessionId, lockToken!))
             await this.stopSandboxExecution(sanitizedUserId, sanitizedSessionId).catch(() => {});
         } finally { renewing = false; }
       }, 60000);
 
-      this.activeLockOwners.set(sanitizedUserId, {
-        sessionId: sanitizedSessionId,
-        token: lockToken,
-      });
+      this.trackSessionOwner(sanitizedUserId, sanitizedSessionId, lockToken);
     }
 
     try {
@@ -348,34 +396,43 @@ export class UserSandboxHarnessService {
         this.storageService.writeSessionAttachments(sanitizedUserId, sanitizedSessionId, options.files);
       }
 
-      // 提取针对该用户的环境变量（如用户配置的专属 JINA_API_KEY）
+      // 提取针对该用户的环境变量（如用户配置的专属 JINA_API_KEY）；上游已传入时避免重复跨服务请求
       const userEnvMap: Record<string, string> = { ...(options?.customEnv || {}) };
-      try {
-        const platformHost = process.env.PLATFORM_SERVICE_HOST || process.env.PLATFORM_HOST || 'platform';
-        const platformPort = process.env.PLATFORM_PORT || '3001';
-        const secret = process.env.INTERNAL_API_SHARED_SECRET || 'ops_internal_shared_secret_change_me';
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
-        const timer = controller ? setTimeout(() => controller.abort(), 2000) : undefined;
-        const res = await fetch(
-          `http://${platformHost}:${platformPort}/internal/credentials/user-env/${encodeURIComponent(sanitizedUserId)}`,
-          {
-            headers: { 'x-internal-auth': secret },
-            signal: controller?.signal,
-          }
-        );
-        if (timer) clearTimeout(timer);
-        if (res.ok) {
-          const fetchedEnv = await res.json();
-          if (fetchedEnv && typeof fetchedEnv === 'object') {
-            for (const [k, v] of Object.entries(fetchedEnv)) {
-              if (typeof v === 'string' && !userEnvMap[k]) {
-                userEnvMap[k] = v;
+      if (options?.customEnv === undefined) {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const platformHost = process.env.PLATFORM_SERVICE_HOST || process.env.PLATFORM_HOST || 'platform';
+          const platformPort = process.env.PLATFORM_PORT || '3001';
+          const secret =
+            process.env.INTERNAL_API_SHARED_SECRET ||
+            process.env.INTERNAL_API_SECRET ||
+            (process.env.NODE_ENV !== 'production' ? 'ops_internal_shared_secret_change_me' : '');
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+          timer = controller ? setTimeout(() => controller.abort(), 2000) : undefined;
+          const res = await fetch(
+            `http://${platformHost}:${platformPort}/internal/credentials/user-env/${encodeURIComponent(sanitizedUserId)}`,
+            {
+              headers: secret ? { 'x-internal-auth': secret } : undefined,
+              signal: controller?.signal,
+            }
+          );
+          if (res.ok) {
+            const fetchedEnv = await res.json();
+            if (fetchedEnv && typeof fetchedEnv === 'object') {
+              for (const [k, v] of Object.entries(fetchedEnv)) {
+                if (typeof v === 'string' && !userEnvMap[k]) {
+                  userEnvMap[k] = v;
+                }
               }
             }
           }
+        } catch (err: any) {
+          this.logger.warn(
+            `Failed to fetch user-env credentials for [${sanitizedUserId}]: ${err?.message || err}`
+          );
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-      } catch {
-        // 静默容错，不阻断执行流程
       }
 
       // 宿主机环境变量兜底（若用户凭据中未配置专属代理/镜像，则使用运维在宿主机配置的全局代理）
@@ -417,12 +474,15 @@ export class UserSandboxHarnessService {
       };
     } finally {
       if (renewal) clearInterval(renewal);
-      const currentOwner = this.activeLockOwners.get(sanitizedUserId);
-      if (currentOwner && currentOwner.token === lockToken) {
-        this.activeLockOwners.delete(sanitizedUserId);
+      if (lockToken) {
+        this.untrackSessionOwner(sanitizedUserId, sanitizedSessionId, lockToken);
       }
       if (this.lockService && lockToken) {
-        await this.lockService.releaseSandboxLock(sanitizedUserId, lockToken);
+        if (usingSessionLock && typeof this.lockService.releaseSandboxSessionLock === 'function') {
+          await this.lockService.releaseSandboxSessionLock(sanitizedUserId, sanitizedSessionId, lockToken);
+        } else {
+          await this.lockService.releaseSandboxLock(sanitizedUserId, lockToken);
+        }
       }
     }
   }
@@ -433,21 +493,38 @@ export class UserSandboxHarnessService {
   async stopSandboxExecution(userId: string, sessionId?: string): Promise<boolean> {
     const sanitizedUserId = this.storageService.sanitizeUserId(userId);
     const sanitizedSessionId = sessionId ? sessionId.replace(/[^a-zA-Z0-9_-]/g, '_') : undefined;
-    const activeOwner = this.activeLockOwners.get(sanitizedUserId);
+    const sessions = this.activeSessionOwners.get(sanitizedUserId);
+    const activeToken = sanitizedSessionId ? sessions?.get(sanitizedSessionId) : undefined;
 
-    // 若指定了 sessionId，但当前持有执行锁的是同一用户的另一活跃会话，则不误杀另一会话进程、不释放其锁
-    if (sanitizedSessionId && activeOwner && activeOwner.sessionId !== sanitizedSessionId) {
+    // 若指定了 sessionId，但当前仅存在其它活跃会话且不包含目标会话，则不误杀其它会话进程、不释放其锁
+    if (sanitizedSessionId && sessions && sessions.size > 0 && !activeToken) {
       this.logger.log(
-        `Skip stopping sandbox [${sanitizedUserId}] for queued/inactive session [${sanitizedSessionId}]; active lock is owned by session [${activeOwner.sessionId}]`
+        `Skip stopping sandbox [${sanitizedUserId}] for queued/inactive session [${sanitizedSessionId}]; active sessions: [${Array.from(sessions.keys()).join(', ')}]`
       );
       return false;
     }
 
     const releaseOwnedOrForceLock = async () => {
       if (!this.lockService) return;
-      if (activeOwner && typeof this.lockService.releaseSandboxLock === 'function') {
-        await this.lockService.releaseSandboxLock(sanitizedUserId, activeOwner.token).catch(() => {});
-      } else if (typeof this.lockService.forceReleaseSandboxLock === 'function') {
+      if (sanitizedSessionId) {
+        if (activeToken && typeof this.lockService.releaseSandboxSessionLock === 'function') {
+          await this.lockService.releaseSandboxSessionLock(sanitizedUserId, sanitizedSessionId, activeToken).catch(() => {});
+        } else if (activeToken && typeof this.lockService.releaseSandboxLock === 'function') {
+          await this.lockService.releaseSandboxLock(sanitizedUserId, activeToken).catch(() => {});
+        }
+        return;
+      }
+      // 未指定 sessionId：释放该用户所有已登记会话锁及旧版全局锁
+      if (sessions && sessions.size > 0) {
+        for (const [sid, tok] of Array.from(sessions.entries())) {
+          if (typeof this.lockService.releaseSandboxSessionLock === 'function') {
+            await this.lockService.releaseSandboxSessionLock(sanitizedUserId, sid, tok).catch(() => {});
+          } else if (typeof this.lockService.releaseSandboxLock === 'function') {
+            await this.lockService.releaseSandboxLock(sanitizedUserId, tok).catch(() => {});
+          }
+        }
+      }
+      if (typeof this.lockService.forceReleaseSandboxLock === 'function') {
         await this.lockService.forceReleaseSandboxLock(sanitizedUserId).catch(() => {});
       }
     };
@@ -464,7 +541,7 @@ export class UserSandboxHarnessService {
         `Forcibly stopping executing processes in sandbox [${containerName}]${sessionId ? ` (session: ${sessionId})` : ''}...`
       );
       const cmd = sanitizedSessionId
-        ? ['pkill', '-9', '-f', `dsh.*${sanitizedSessionId}`]
+        ? ['pkill', '-9', '-f', `dsh.*--session-id ${sanitizedSessionId}( |$)`]
         : ['pkill', '-9', '-f', 'dsh'];
       const exec = await container.exec({
         Cmd: cmd,

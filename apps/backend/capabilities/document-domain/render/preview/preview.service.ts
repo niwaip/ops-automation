@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
@@ -14,7 +15,20 @@ import {
   wrapPreviewHtml,
 } from './utils/preview-html.helper';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export interface PreviewResult {
   html: string;
@@ -28,6 +42,7 @@ export interface PreviewResult {
 export class PreviewService {
   private libreOfficePath: string;
   private tmpDir: string;
+  private libreOfficeAvailable: boolean | null = null;
   private readonly logger = new Logger(PreviewService.name);
 
   constructor() {
@@ -51,7 +66,7 @@ export class PreviewService {
       );
     }
 
-    const buffer = fs.readFileSync(filePath);
+    const buffer = await fs.promises.readFile(filePath);
     switch (format) {
       case 'docx':
         return this.previewDocx(buffer);
@@ -66,22 +81,36 @@ export class PreviewService {
     }
   }
 
-  private async convertToPdf(filePath: string, format: string): Promise<PreviewResult | null> {
+  private async isLibreOfficeAvailable(): Promise<boolean> {
+    if (this.libreOfficeAvailable !== null) {
+      return this.libreOfficeAvailable;
+    }
     try {
-      await execAsync(`${this.libreOfficePath} --version`);
+      await execFileAsync(this.libreOfficePath, ['--version'], { timeout: 10000 });
+      this.libreOfficeAvailable = true;
     } catch {
       this.logger.warn('LibreOffice not available');
+      this.libreOfficeAvailable = false;
+    }
+    return this.libreOfficeAvailable;
+  }
+
+  private async convertToPdf(filePath: string, format: string): Promise<PreviewResult | null> {
+    if (!(await this.isLibreOfficeAvailable())) {
       return null;
     }
 
-    const outputDir = path.join(this.tmpDir, `preview_${Date.now()}`);
-    fs.mkdirSync(outputDir, { recursive: true });
+    const outputDir = path.join(this.tmpDir, `preview_${randomUUID()}`);
+    await fs.promises.mkdir(outputDir, { recursive: true });
 
     try {
-      const cmd = `${this.libreOfficePath} --headless --convert-to pdf:writer_pdf_Export --outdir "${outputDir}" "${filePath}"`;
-      await execAsync(cmd, { timeout: 60000, env: { ...process.env, LANG: 'zh_CN.UTF-8' } });
+      await execFileAsync(
+        this.libreOfficePath,
+        ['--headless', '--convert-to', 'pdf:writer_pdf_Export', '--outdir', outputDir, filePath],
+        { timeout: 60000, env: { ...process.env, LANG: 'zh_CN.UTF-8' } }
+      );
 
-      const files = fs.readdirSync(outputDir);
+      const files = await fs.promises.readdir(outputDir);
       const pdfFile = files.find((file) => file.endsWith('.pdf'));
 
       if (!pdfFile) {
@@ -89,10 +118,8 @@ export class PreviewService {
       }
 
       const pdfPath = path.join(outputDir, pdfFile);
-      const pdfBuffer = fs.readFileSync(pdfPath);
+      const pdfBuffer = await fs.promises.readFile(pdfPath);
       const pdfBase64 = pdfBuffer.toString('base64');
-
-      fs.rmSync(outputDir, { recursive: true, force: true });
 
       return {
         html: createPdfViewerHtml(pdfBase64),
@@ -100,11 +127,8 @@ export class PreviewService {
         previewType: 'pdf',
         pdfBase64,
       };
-    } catch (error) {
-      if (fs.existsSync(outputDir)) {
-        fs.rmSync(outputDir, { recursive: true, force: true });
-      }
-      throw error;
+    } finally {
+      await fs.promises.rm(outputDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
@@ -146,7 +170,7 @@ export class PreviewService {
       let processedContent = result.value;
       for (const image of images) {
         processedContent = processedContent.replace(
-          new RegExp(`<img[^>]*src="[^"]*${image.id}"[^>]*>`, 'g'),
+          new RegExp(`<img[^>]*src="[^"]*${escapeRegExp(image.id)}"[^>]*>`, 'g'),
           `<img src="data:${image.contentType};base64,${image.data}" style="max-width:100%;height:auto;" />`
         );
       }
@@ -179,10 +203,10 @@ export class PreviewService {
       }
 
       const tabsHtml = sheetNames
-        .map(
-          (name, index) =>
-            `<button class="sheet-tab ${index === 0 ? 'active' : ''}" data-sheet="${name}">${name}</button>`
-        )
+        .map((name, index) => {
+          const safeName = escapeHtml(name);
+          return `<button class="sheet-tab ${index === 0 ? 'active' : ''}" data-sheet="${safeName}">${safeName}</button>`;
+        })
         .join('');
 
       return {

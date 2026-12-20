@@ -161,6 +161,66 @@ describe('ChatController - slash commands persistence', () => {
     }
   });
 
+  it('returns sandbox ERROR directly in internalChat without falling back to bare chat', async () => {
+    const verifySecret = jest.spyOn(authGuard, 'verifyInternalSecret').mockReturnValue(true);
+    const lockMsg = '⏳ 个人专属安全沙箱当前正在执行前序任务，排队等待超时。请稍候片刻再试。';
+    userSandboxDispatcherService.dispatchPersonalSandbox.mockImplementationOnce(
+      async (_body: any, emit: (evt: any) => void) => {
+        emit({ type: StreamEventType.ERROR, content: lockMsg, data: { code: 'SANDBOX_BUSY' } });
+        return true;
+      }
+    );
+    try {
+      const result = await controller.internalChat(
+        { message: '上海明天的天气', sessionId: 'wechat:u1:s1', config: { mode: 'chat' } },
+        { headers: { 'x-internal-auth': 'test-secret', 'x-user-id': 'law01' } } as any
+      );
+      expect(result.response).toBe(lockMsg);
+      expect(result.events).toHaveLength(1);
+      expect(chatConversationService.chat).not.toHaveBeenCalled();
+    } finally {
+      verifySecret.mockRestore();
+    }
+  });
+
+  it('returns sandbox RESULT and outboundFiles in internalChat when handled', async () => {
+    const verifySecret = jest.spyOn(authGuard, 'verifyInternalSecret').mockReturnValue(true);
+    const files = [{ fileName: 'report.pdf', filePath: '/workspace/report.pdf' }];
+    userSandboxDispatcherService.dispatchPersonalSandbox.mockImplementationOnce(
+      async (_body: any, emit: (evt: any) => void) => {
+        emit({ type: StreamEventType.RESULT, content: '上海明天晴 12~19°C', data: { outboundFiles: files } });
+        return true;
+      }
+    );
+    try {
+      const result = await controller.internalChat(
+        { message: '上海明天的天气', sessionId: 'wechat:u1:s1', config: { mode: 'chat' } },
+        { headers: { 'x-internal-auth': 'test-secret', 'x-user-id': 'law01' } } as any
+      );
+      expect(result.response).toBe('上海明天晴 12~19°C');
+      expect((result as any).outboundFiles).toEqual(files);
+      expect(chatConversationService.chat).not.toHaveBeenCalled();
+    } finally {
+      verifySecret.mockRestore();
+    }
+  });
+
+  it('falls back to chatConversationService.chat in internalChat only when sandbox returns false', async () => {
+    const verifySecret = jest.spyOn(authGuard, 'verifyInternalSecret').mockReturnValue(true);
+    userSandboxDispatcherService.dispatchPersonalSandbox.mockResolvedValueOnce(false);
+    chatConversationService.chat.mockResolvedValueOnce({ response: 'fallback ok', events: [] });
+    try {
+      const result = await controller.internalChat(
+        { message: '你好', sessionId: 'wechat:u1:s1', config: { mode: 'chat' } },
+        { headers: { 'x-internal-auth': 'test-secret', 'x-user-id': 'law01' } } as any
+      );
+      expect(result.response).toBe('fallback ok');
+      expect(chatConversationService.chat).toHaveBeenCalledTimes(1);
+    } finally {
+      verifySecret.mockRestore();
+    }
+  });
+
   it('persists conversation and emits session patch when /help command is received in chatStream', async () => {
     const writtenData: string[] = [];
     const mockRes: any = {

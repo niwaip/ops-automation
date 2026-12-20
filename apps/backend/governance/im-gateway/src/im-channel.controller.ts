@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import { Body, Controller, Delete, ForbiddenException, Get, Post, Put, Request, SetMetadata } from '@nestjs/common';
 import { IsBoolean, IsIn, IsString, IsUUID, MaxLength } from 'class-validator';
 import { ImChannelService } from './im-channel.service';
@@ -24,7 +25,17 @@ export class ImChannelController {
   @Post('internal/reminder')
   async sendInternalReminder(@Request() req: any, @Body() body: InternalReminderDto) {
     const secret = process.env.INTERNAL_API_SHARED_SECRET || process.env.INTERNAL_API_SECRET;
-    if (!secret || req.headers['x-internal-auth'] !== secret) {
+    const provided = req.headers['x-internal-auth'];
+    const isValid =
+      Boolean(secret) &&
+      typeof provided === 'string' &&
+      provided.length > 0 &&
+      (() => {
+        const provBuf = Buffer.from(provided);
+        const expBuf = Buffer.from(secret!);
+        return provBuf.length === expBuf.length && crypto.timingSafeEqual(provBuf, expBuf);
+      })();
+    if (!isValid) {
       throw new ForbiddenException('Internal authentication required');
     }
     await this.service.sendReminder(body.userId, body.text, body.idempotencyKey);

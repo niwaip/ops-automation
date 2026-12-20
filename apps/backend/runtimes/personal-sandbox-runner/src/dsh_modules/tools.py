@@ -614,7 +614,7 @@ def execute_tool(tool_name: str, params: dict, deadline: Optional[float] = None)
         if not query and params:
             query = str(list(params.values())[0])
         freshness = params.get("freshness") or params.get("time_range") or params.get("time_window")
-        res = perform_web_search(query, freshness=freshness, deadline=deadline)
+        res = perform_web_search(query, freshness=freshness, deadline=deadline, structured=True)
 
     elif name_clean in ["write_markdown", "write_md", "save_markdown"]:
         file_path = params.get("file_path") or params.get("path") or params.get("filename") or "result.md"
@@ -866,25 +866,30 @@ def execute_tool(tool_name: str, params: dict, deadline: Optional[float] = None)
         res = update_personal_reminder(**params)
 
     else:
-        plugin_file = Path(PLUGIN_DIR) / f"{tool_name}.py"
-        if plugin_file.exists():
-            plug_to = max(0.5, min(20.0, remaining)) if remaining is not None else 20.0
-            try:
-                proc = subprocess.run(
-                    [sys.executable, str(plugin_file), json.dumps(params)],
-                    text=True,
-                    capture_output=True,
-                    timeout=plug_to
-                )
-                res = proc.stdout.strip() or proc.stderr.strip()
-            except subprocess.TimeoutExpired:
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise TimeoutError(f"Task total execution deadline exceeded during plugin {tool_name}")
-                res = f"插件执行超时 ({plug_to:.1f}s): {tool_name}"
-            except Exception as e:
-                res = f"插件执行异常: {e}"
+        raw_tool_name = str(tool_name or "").strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", raw_tool_name):
+            res = f"非法工具名称: {tool_name}"
         else:
-            res = f"未识别工具名称: {tool_name}"
+            plugin_dir_resolved = Path(PLUGIN_DIR).resolve()
+            plugin_file = (plugin_dir_resolved / f"{raw_tool_name}.py").resolve()
+            if not plugin_file.is_relative_to(plugin_dir_resolved) or not plugin_file.is_file():
+                res = f"未识别工具名称: {tool_name}"
+            else:
+                plug_to = max(0.5, min(20.0, remaining)) if remaining is not None else 20.0
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, str(plugin_file), json.dumps(params)],
+                        text=True,
+                        capture_output=True,
+                        timeout=plug_to
+                    )
+                    res = proc.stdout.strip() or proc.stderr.strip()
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError(f"Task total execution deadline exceeded during plugin {tool_name}")
+                    res = f"插件执行超时 ({plug_to:.1f}s): {tool_name}"
+                except Exception as e:
+                    res = f"插件执行异常: {e}"
 
     if deadline is not None and time.monotonic() >= deadline:
         raise TimeoutError(f"Task total execution deadline exceeded after tool {tool_name}")

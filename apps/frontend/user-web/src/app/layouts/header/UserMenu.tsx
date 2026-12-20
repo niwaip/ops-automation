@@ -1,4 +1,4 @@
-import { DownOutlined, LogoutOutlined, MailOutlined, UserOutlined } from '@ant-design/icons';
+import { DownOutlined, LockOutlined, LogoutOutlined, MailOutlined, UserOutlined } from '@ant-design/icons';
 import { Avatar, Dropdown, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -131,6 +131,26 @@ export function UserMenu({ language }: UserMenuProps) {
                 </span>
                 <span className={styles['user-shell-user-menu-action-description']}>
                   {t('user_menu.email_connection_desc', '配置专属工作/私人邮箱与发信授权')}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className={styles['user-shell-user-menu-action']}
+              onClick={() => {
+                setUserMenuOpen(false);
+                navigate('/settings?tab=account');
+              }}
+            >
+              <span className={styles['user-shell-user-menu-action-icon']}>
+                <LockOutlined />
+              </span>
+              <span className={styles['user-shell-user-menu-action-copy']}>
+                <span className={styles['user-shell-user-menu-action-title']}>
+                  {t('user_menu.change_password', '修改密码')}
+                </span>
+                <span className={styles['user-shell-user-menu-action-description']}>
+                  {t('user_menu.change_password_desc', '更新当前账号的登录密码')}
                 </span>
               </span>
             </button>

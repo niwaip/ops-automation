@@ -6,6 +6,7 @@ import {
   SearchEngineResponse,
   SearchRequestOptions,
 } from './search-engine.types';
+import { normalizeSearchResponse, normalizeSearchUrl } from './search-response-normalizer';
 import { TavilyProvider } from './providers/tavily.provider';
 import { FirecrawlProvider } from './providers/firecrawl.provider';
 import { ExaProvider } from './providers/exa.provider';
@@ -113,7 +114,7 @@ export class SearchOrchestrator {
         if (accumulatedWarnings.length > 0) {
           response.warnings = [...accumulatedWarnings, ...(response.warnings || [])];
         }
-        return response;
+        return normalizeSearchResponse(response);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn(`Search provider '${provider.name}' failed: ${message}`);
@@ -156,7 +157,7 @@ export class SearchOrchestrator {
     const byUrl = new Map<string, SearchEngineResponse['results'][number]>();
     for (const response of successful) {
       for (const result of response.results) {
-        const key = result.url.replace(/\/$/, '').toLowerCase();
+        const key = normalizeSearchUrl(result.url);
         const existing = byUrl.get(key);
         if (!existing || result.score > existing.score) byUrl.set(key, result);
       }
@@ -177,13 +178,13 @@ export class SearchOrchestrator {
     const failedCount = settled.length - successful.length;
     if (failedCount > 0) warnings.push(`${failedCount} 个扩展查询失败，已使用其余结果完成聚合`);
 
-    return {
+    return normalizeSearchResponse({
       provider: providers.length === 1 ? providers[0] : 'multi-provider',
       providers,
       results,
       resultCount: results.length,
       warnings,
-    };
+    });
   }
 }
 

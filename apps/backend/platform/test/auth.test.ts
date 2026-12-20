@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
-import { UnauthorizedException, ConflictException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException, ConflictException } from '@nestjs/common';
 import { LoginDto, RegisterDto } from '@ops/identity-access';
 import { PrismaService } from '../src/prisma/prisma.service';
 import * as bcrypt from 'bcryptjs';
@@ -227,6 +227,26 @@ describe('AuthService', () => {
 
       await expect(service.register(registerDto)).rejects.toThrow(ConflictException);
     });
+
+    it('should reject self-registration with admin or agent role', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.register({
+          username: 'hacker',
+          password: 'password123',
+          role: 'admin',
+        })
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.register({
+          username: 'botuser',
+          password: 'password123',
+          role: 'agent',
+        })
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('me', () => {
@@ -259,6 +279,64 @@ describe('AuthService', () => {
       prisma.user.findUnique.mockResolvedValue(null);
 
       await expect(service.me('nonexistent-id')).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  describe('changePassword', () => {
+    it('should update password hash when current password matches', async () => {
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      jest.spyOn(bcrypt, 'compare').mockResolvedValue(true as never);
+      jest.spyOn(bcrypt, 'hash').mockResolvedValue('new-hashed-password' as never);
+      prisma.user.update.mockResolvedValue({ ...mockUser, passwordHash: 'new-hashed-password' });
+
+      const result = await service.changePassword(mockUser.id, {
+        currentPassword: 'old-password',
+        newPassword: 'new-password-123',
+      });
+
+      expect(result).toEqual({
+        success: true,
+        message: 'Password has been changed successfully',
+      });
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        data: { passwordHash: 'new-hashed-password' },
+      });
+    });
+
+    it('should throw BadRequestException when current password is incorrect', async () => {
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      jest.spyOn(bcrypt, 'compare').mockResolvedValue(false as never);
+
+      await expect(
+        service.changePassword(mockUser.id, {
+          currentPassword: 'wrong-password',
+          newPassword: 'new-password-123',
+        })
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException when new password equals current password', async () => {
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      jest.spyOn(bcrypt, 'compare').mockResolvedValue(true as never);
+
+      await expect(
+        service.changePassword(mockUser.id, {
+          currentPassword: 'same-password',
+          newPassword: 'same-password',
+        })
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw UnauthorizedException when user is missing or inactive', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.changePassword('nonexistent-id', {
+          currentPassword: 'old-password',
+          newPassword: 'new-password-123',
+        })
+      ).rejects.toThrow(UnauthorizedException);
     });
   });
 });

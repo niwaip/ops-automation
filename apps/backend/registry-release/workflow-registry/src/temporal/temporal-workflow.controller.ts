@@ -13,6 +13,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBody, ApiConsumes } from '@nestjs/swagger';
+import { Roles } from '@ops/identity-access';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { TemporalWorkflowValidationHttpService } from './temporal-workflow-validation-http.service';
@@ -62,12 +63,14 @@ export class TemporalWorkflowController {
   }
 
   @Post()
+  @Roles('admin')
   @ApiOperation({ summary: 'Create a new temporal workflow' })
   async create(@Body() data: CreateTemporalWorkflowDTO): Promise<TemporalWorkflow> {
     return this.temporalWorkflowService.create(data);
   }
 
   @Put(':id')
+  @Roles('admin')
   @ApiOperation({ summary: 'Update a temporal workflow' })
   async update(
     @Param('id') id: string,
@@ -77,12 +80,14 @@ export class TemporalWorkflowController {
   }
 
   @Delete(':id')
+  @Roles('admin')
   @ApiOperation({ summary: 'Delete a temporal workflow' })
   async delete(@Param('id') id: string): Promise<{ success: boolean }> {
     return this.temporalWorkflowService.delete(id);
   }
 
   @Post(':id/deploy')
+  @Roles('admin')
   @ApiOperation({ summary: 'Deploy workflow to Temporal worker' })
   async deploy(@Param('id') id: string): Promise<TemporalWorkflow> {
     return this.temporalWorkflowService.deploy(id);
@@ -97,6 +102,7 @@ export class TemporalWorkflowController {
   }
 
   @Post('generate-code')
+  @Roles('admin')
   @ApiOperation({ summary: 'Generate workflow Python code from DSL' })
   async generateCode(
     @Body()

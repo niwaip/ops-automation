@@ -32,6 +32,7 @@ import { SystemBackupModule } from '@ops/system-backup';
 import { ImChannelModule } from '@ops/im-gateway';
 
 import { JwtSecretValidatorService } from './jwt-secret-validator.service';
+import { UserSandboxProxyController } from './user-sandbox-proxy/user-sandbox-proxy.controller';
 
 @Module({
   imports: [
@@ -79,6 +80,7 @@ import { JwtSecretValidatorService } from './jwt-secret-validator.service';
     WorkbenchInboxModule,
     WorkbenchCoordinationModule,
   ],
+  controllers: [UserSandboxProxyController],
   providers: [
     Reflector,
     JwtSecretValidatorService,

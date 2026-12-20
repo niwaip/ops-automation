@@ -202,17 +202,19 @@ export class CdpService implements OnModuleDestroy {
   async close(): Promise<void> {
     this.logger.log('Closing CDP connection');
 
-    if (this.browser) {
-      await this.browser.close();
+    try {
+      if (this.browser) {
+        await this.browser.close();
+      }
+    } finally {
       this.browser = null;
       this.page = null;
       this.context = null;
+      this.connectionState = {
+        connected: false,
+        cdp_url: '',
+      };
     }
-
-    this.connectionState = {
-      connected: false,
-      cdp_url: '',
-    };
   }
 
   /**
@@ -245,8 +247,15 @@ export class CdpService implements OnModuleDestroy {
   /**
    * Get page title
    */
-  getTitle(): string {
-    return this.page?.url() ?? '';
+  async getTitle(): Promise<string> {
+    if (!this.page) {
+      return '';
+    }
+    try {
+      return await this.page.title();
+    } catch {
+      return '';
+    }
   }
 
   // Private action execution methods

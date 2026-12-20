@@ -46,6 +46,16 @@ export interface RegisterRequest {
   role: 'employee' | 'admin' | 'agent';
 }
 
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ChangePasswordResponse {
+  success: boolean;
+  message: string;
+}
+
 export const createAuthApi = (client: ApiClient) => ({
   login: async (data: LoginRequest): Promise<LoginResponse> =>
     client.post<LoginResponse>('/auth/login', data),
@@ -57,4 +67,6 @@ export const createAuthApi = (client: ApiClient) => ({
     await client.post('/auth/logout');
   },
   me: async (): Promise<MeResponse> => client.get<MeResponse>('/auth/me'),
+  changePassword: async (data: ChangePasswordRequest): Promise<ChangePasswordResponse> =>
+    client.post<ChangePasswordResponse>('/auth/change-password', data),
 });

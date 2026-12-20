@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnModuleDestroy } from '@nestjs/common';
 import { Prisma } from '../../prisma/client';
 import Redis from 'ioredis';
 import axios from 'axios';
@@ -34,7 +34,7 @@ type ReportRecord = {
 };
 
 @Injectable()
-export class ReportService {
+export class ReportService implements OnModuleDestroy {
   private readonly logger = new Logger(ReportService.name);
   private readonly redis: Redis;
   private readonly sessionBrokerUrl: string;
@@ -54,6 +54,14 @@ export class ReportService {
     this.sessionBrokerUrl = getSessionBrokerUrl();
   }
 
+  async onModuleDestroy(): Promise<void> {
+    try {
+      await this.redis.quit();
+    } catch {
+      this.redis.disconnect();
+    }
+  }
+
   async create(dto: CreateReportDTO): Promise<ReportDTO> {
     this.logger.log(`Creating report for template ${dto.template_id}, session ${dto.session_id}`);
 
@@ -71,7 +79,9 @@ export class ReportService {
     // Start generation process asynchronously
     this.generateReport(saved.id, template, dto.session_id).catch((error) => {
       this.logger.error(`Report generation failed: ${error}`);
-      this.updateReportStatus(saved.id, 'failed', error.message);
+      this.updateReportStatus(saved.id, 'failed', error.message).catch((updateErr) => {
+        this.logger.error(`Failed to update report status for ${saved.id}: ${updateErr}`);
+      });
     });
 
     return this.toDTO(saved);
@@ -171,8 +181,16 @@ export class ReportService {
 
       // Fallback to session broker API
       this.logger.log(`No steps found in Redis, trying session broker API`);
+      const internalSecret =
+        process.env.INTERNAL_API_SHARED_SECRET ||
+        process.env.INTERNAL_API_SECRET ||
+        (process.env.NODE_ENV !== 'production' ? 'ops_internal_shared_secret_change_me' : '');
       const response = await axios.get<{ results?: StepResult[] }>(
-        `${this.sessionBrokerUrl}/session/${sessionId}/results`
+        `${this.sessionBrokerUrl}/session/${encodeURIComponent(sessionId)}/results`,
+        {
+          timeout: 15000,
+          headers: internalSecret ? { 'x-internal-auth': internalSecret } : undefined,
+        }
       );
       return response.data.results || [];
     } catch (error) {

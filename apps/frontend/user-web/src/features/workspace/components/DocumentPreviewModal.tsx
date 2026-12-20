@@ -44,6 +44,8 @@ interface DocumentPreviewModalProps {
   node: WorkspaceNode | null;
   previewData: FilePreviewResponse | null;
   loading: boolean;
+  siblingNodes?: WorkspaceNode[];
+  onNavigateNode?: (node: WorkspaceNode) => void;
   onClose: () => void;
   onDownload: (node: WorkspaceNode) => void;
 }
@@ -84,6 +86,8 @@ export function DocumentPreviewModal({
   node,
   previewData,
   loading,
+  siblingNodes,
+  onNavigateNode,
   onClose,
   onDownload,
 }: DocumentPreviewModalProps) {
@@ -189,6 +193,56 @@ export function DocumentPreviewModal({
     const blob = new Blob([previewData.content], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     window.open(url, '_blank');
+  };
+
+  const handleRelativeLinkClick = async (rawHref: string) => {
+    const cleanPath = rawHref.split('#')[0].split('?')[0].replace(/^\.\//, '').trim();
+    if (!cleanPath) return;
+
+    let decodedName = cleanPath;
+    try {
+      decodedName = decodeURIComponent(cleanPath);
+    } catch {
+      // keep raw cleanPath
+    }
+    const baseName = decodedName.split('/').pop() || decodedName;
+
+    let candidates: WorkspaceNode[] = siblingNodes || [];
+    if (candidates.length === 0 && node?.workspaceId && node?.parentId) {
+      try {
+        candidates = await workspaceApi.getNodes(node.workspaceId, node.parentId);
+      } catch {
+        candidates = [];
+      }
+    }
+
+    let target = candidates.find(
+      (item) => item.type === 'file' && (item.name === baseName || item.name === decodedName)
+    );
+
+    if (!target && node?.workspaceId) {
+      try {
+        const searchResults = await workspaceApi.searchFiles(baseName, {
+          workspaceId: node.workspaceId,
+        });
+        target =
+          searchResults.find(
+            (item) =>
+              item.type === 'file' &&
+              item.name === baseName &&
+              (!node.parentId || item.parentId === node.parentId)
+          ) || searchResults.find((item) => item.type === 'file' && item.name === baseName);
+      } catch {
+        // ignore search error
+      }
+    }
+
+    if (target && onNavigateNode) {
+      onNavigateNode(target);
+      return;
+    }
+
+    void antdMessage.warning(`未在当前目录找到对应文档：${baseName}`);
   };
 
   // CSV 简单解析
@@ -444,11 +498,33 @@ export function DocumentPreviewModal({
                           <table>{children}</table>
                         </div>
                       ),
-                      a: ({ href, children }) => (
-                        <a href={href} target="_blank" rel="noopener noreferrer">
-                          {children}
-                        </a>
-                      ),
+                      a: ({ href, children }) => {
+                        const rawHref = (href || '').trim();
+                        const isRelativeDocLink =
+                          rawHref.startsWith('./') ||
+                          (!/^(?:https?:|mailto:|tel:|#|\/)/i.test(rawHref) &&
+                            /\.[a-zA-Z0-9]{1,8}(?:[?#].*)?$/.test(rawHref));
+
+                        if (isRelativeDocLink) {
+                          return (
+                            <a
+                              href={rawHref}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handleRelativeLinkClick(rawHref);
+                              }}
+                            >
+                              {children}
+                            </a>
+                          );
+                        }
+
+                        return (
+                          <a href={href} target="_blank" rel="noopener noreferrer">
+                            {children}
+                          </a>
+                        );
+                      },
                       img: ({ src, alt, ...props }) => (
                         <span style={{ display: 'block', margin: '16px 0', textAlign: 'center' }}>
                           <img

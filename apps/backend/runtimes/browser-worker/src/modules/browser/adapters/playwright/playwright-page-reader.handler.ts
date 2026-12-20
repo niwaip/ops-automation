@@ -178,11 +178,64 @@ export class PlaywrightPageReader {
             if (expr.startsWith('page.')) {
               expr = expr.slice(5).trim();
             }
-            if (/^getBy[A-Za-z]+[(]/.test(expr)) {
-              try {
-                return new Function('scope', 'return scope.' + expr)(scope);
-              } catch (e) {
-                // fall through to scope.locator
+            const allowedMethods = {
+              getByRole: true,
+              getByText: true,
+              getByLabel: true,
+              getByPlaceholder: true,
+              getByAltText: true,
+              getByTitle: true,
+              getByTestId: true,
+            };
+            const match = expr.match(/^([a-zA-Z]+)\\(([\\s\\S]*)\\)$/);
+            if (match && allowedMethods[match[1]]) {
+              const methodName = match[1];
+              const rawArgs = match[2].trim();
+              const parsedArgs = [];
+              let remaining = rawArgs;
+              let valid = true;
+              while (remaining.length > 0) {
+                const strMatch = remaining.match(/^(['"])((?:\\\\.|(?!\\1).)*)\\1\\s*(?:,\\s*)?/);
+                if (strMatch) {
+                  parsedArgs.push(strMatch[2].replace(/\\\\(['"\\\\])/g, '$1'));
+                  remaining = remaining.slice(strMatch[0].length);
+                  continue;
+                }
+                const objMatch = remaining.match(/^\\{([^{}]*)\\}\\s*$/);
+                if (objMatch) {
+                  const opts = {};
+                  const inner = objMatch[1].trim();
+                  if (inner) {
+                    const pairRe = /\\b(name|exact|level|checked|disabled|expanded|pressed|selected|includeHidden)\\s*:\\s*(?:(['"])((?:\\\\.|(?!\\2).)*)\\2|(true|false)|(\\d+))/g;
+                    let matchedLen = 0;
+                    let pm;
+                    const parts = inner.split(',').map((s) => s.trim()).filter(Boolean);
+                    for (const part of parts) {
+                      pairRe.lastIndex = 0;
+                      pm = pairRe.exec(part);
+                      if (!pm || pm[0] !== part) {
+                        valid = false;
+                        break;
+                      }
+                      if (pm[3] !== undefined) opts[pm[1]] = pm[3].replace(/\\\\(['"\\\\])/g, '$1');
+                      else if (pm[4] !== undefined) opts[pm[1]] = pm[4] === 'true';
+                      else if (pm[5] !== undefined) opts[pm[1]] = Number(pm[5]);
+                      matchedLen++;
+                    }
+                    if (!valid || matchedLen !== parts.length) {
+                      valid = false;
+                      break;
+                    }
+                  }
+                  parsedArgs.push(opts);
+                  remaining = '';
+                  continue;
+                }
+                valid = false;
+                break;
+              }
+              if (valid && parsedArgs.length >= 1 && parsedArgs.length <= 2) {
+                return scope[methodName](...parsedArgs);
               }
             }
             return scope.locator(expr);

@@ -1,4 +1,4 @@
-import { MessageOutlined, MailOutlined, SettingOutlined, KeyOutlined, BankOutlined } from '@ant-design/icons';
+import { MessageOutlined, MailOutlined, SettingOutlined, KeyOutlined, BankOutlined, LockOutlined } from '@ant-design/icons';
 import { Alert, Button, Space, Tabs, Typography } from 'antd';
 import { Component, Suspense, lazy, useMemo, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -8,6 +8,7 @@ const UserEmailSettingsPage = lazy(() => import('../../email/pages/UserEmailSett
 const PersonalApiKeyPanel = lazy(() => import('../components/PersonalApiKeyPanel'));
 const UserCredentialVaultPanel = lazy(() => import('../components/UserCredentialVaultPanel'));
 const McpSettingsPanel = lazy(() => import('../components/McpSettingsPanel'));
+const AccountSecurityPanel = lazy(() => import('../components/AccountSecurityPanel'));
 
 const { Title, Text } = Typography;
 
@@ -66,6 +67,8 @@ export function SettingsPage() {
       ? 'im'
       : rawTab === 'email'
       ? 'email'
+      : rawTab === 'account'
+      ? 'account'
       : 'personal';
 
   const handleTabChange = (key: string) => {
@@ -139,6 +142,22 @@ export function SettingsPage() {
           </TabErrorBoundary>
         ),
       },
+      {
+        key: 'account',
+        label: (
+          <Space>
+            <LockOutlined />
+            <span>账号安全</span>
+          </Space>
+        ),
+        children: (
+          <TabErrorBoundary>
+            <Suspense fallback={<div style={{ minHeight: 300, display: 'grid', placeItems: 'center' }}>加载中...</div>}>
+              <AccountSecurityPanel />
+            </Suspense>
+          </TabErrorBoundary>
+        ),
+      },
     ],
     []
   );
@@ -152,7 +171,7 @@ export function SettingsPage() {
           系统设置与连接
         </Title>
         <Text type="secondary" style={{ fontSize: 14, marginTop: 4, display: 'block' }}>
-          集中管理您的个人 API 密钥（如 Jina AI 网页解析）、工作业务系统安全凭据、IM 消息渠道与个人邮箱连接。
+          集中管理您的个人 API 密钥（如 Jina AI 网页解析）、工作业务系统安全凭据、IM 消息渠道、个人邮箱连接与账号登录密码。
         </Text>
       </div>
 

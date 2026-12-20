@@ -185,7 +185,8 @@ def run_agent_loop(
         telemetry = TelemetryStats()
     outbound_files: List[str] = []
     outbound_reminders: List[str] = []
-    executed_calls_history: List[str] = []
+    from .tool_specs import seed_executed_calls_history
+    executed_calls_history: List[str] = seed_executed_calls_history(initial_execution_evidence)
     reply_text = ""
     was_token_truncated = False
     start_ts = turn_start_time if turn_start_time is not None else time.time()

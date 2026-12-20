@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
 import {
@@ -18,6 +19,13 @@ import {
   buildNoteRefinementPrompt,
   parseAiNoteJsonResponse,
 } from './workspace-note-ai-prompt.helper';
+import {
+  buildOverviewSubDocsSection,
+  buildSubDocumentDrafts,
+  evaluateMultiDocSplit,
+  formatOverviewFileName,
+  type SubDocumentDraft,
+} from './workspace-note-split.helper';
 
 export interface RefineFolderAndNoteParams {
   folderNodeId: string;
@@ -184,7 +192,21 @@ export class WorkspaceNoteAiHelper {
       const refinedSummary = String(parsed.summary || '').trim();
       let refinedBody = String(parsed.refinedContent).trim();
 
-      if (isAiRefined) {
+      // 计算规范主文件名（在需要拆分多文档时升级为 00_总览_<主题>.md）
+      const baseFileName = this.deriveBaseNoteFileName(refinedTitle, finalFolderName);
+      const splitDecision = evaluateMultiDocSplit({
+        folderNodeId,
+        noteNodeId,
+        isAiRefined,
+        turnEntries,
+        includedTurnNumbers: parsed.includedTurnNumbers,
+      });
+
+      const newFileName = splitDecision.shouldSplit
+        ? formatOverviewFileName(baseFileName)
+        : baseFileName;
+
+      if (isAiRefined && !splitDecision.shouldSplit) {
         refinedBody = appendAssociatedTurnsIfOverCompressed({
           refinedBody,
           turnEntries,
@@ -204,11 +226,50 @@ export class WorkspaceNoteAiHelper {
         refinedBody = `${imageTags.join('\n\n')}\n\n${refinedBody}`;
       }
 
+      // 更新物理存储文件前必须先检查节点是否依然存活（防止因上层已删除引发异常或写入孤儿文件）
+      const noteExists = await this.prisma.workspaceNode.findUnique({
+        where: { id: noteNodeId },
+        select: { id: true },
+      });
+      if (!noteExists) {
+        this.logger.warn(`Note ${noteNodeId} no longer exists, aborting note refinement.`);
+        return;
+      }
+
+      let subDocs: SubDocumentDraft[] = [];
+      if (splitDecision.shouldSplit) {
+        subDocs = buildSubDocumentDrafts({
+          associatedTurns: splitDecision.associatedTurns,
+          turnEntries,
+          overviewFileName: newFileName,
+          folderName: finalFolderName,
+          tags: refinedTags,
+          dto,
+          now,
+          aiModel: effectiveModel,
+        });
+        await this.persistSplitSubDocuments({
+          subDocs,
+          workspace,
+          folderNodeId,
+          userId,
+          refinedTags,
+          effectiveModel,
+          now,
+        });
+      }
+
       const frontMatterLines = [
         '---',
         `title: ${JSON.stringify(refinedTitle)}`,
         `type: ${JSON.stringify(dto.type || 'task_result')}`,
         'status: "candidate"',
+        ...(splitDecision.shouldSplit
+          ? [
+              'doc_role: "overview"',
+              `sub_documents: ${JSON.stringify(subDocs.map((d) => d.fileName))}`,
+            ]
+          : []),
         `created_at: ${JSON.stringify(now.toISOString())}`,
         `tags: ${JSON.stringify(refinedTags)}`,
         `ai_refined: ${isAiRefined}`,
@@ -252,6 +313,10 @@ export class WorkspaceNoteAiHelper {
         bodySections.push('');
       }
 
+      if (splitDecision.shouldSplit && subDocs.length > 0) {
+        bodySections.push(...buildOverviewSubDocsSection(subDocs));
+      }
+
       // 规范正文（若已具备 ## 二级标题，则平级呈现；若无标题，补齐核心引导二级标题）
       if (!refinedBody.startsWith('#')) {
         bodySections.push('## 💡 核心要点与操作指南');
@@ -286,36 +351,8 @@ export class WorkspaceNoteAiHelper {
       const newMarkdownText = `${frontMatterLines.join('\n')}\n${bodySections.join('\n')}`;
       const newBuffer = Buffer.from(newMarkdownText, 'utf-8');
 
-      // 更新物理存储文件前必须先检查节点是否依然存活（防止因上层已删除引发异常或写入孤儿文件）
-      const noteExists = await this.prisma.workspaceNode.findUnique({
-        where: { id: noteNodeId },
-        select: { id: true },
-      });
-      if (!noteExists) {
-        this.logger.warn(`Note ${noteNodeId} no longer exists, aborting note refinement.`);
-        return;
-      }
-
       // 更新物理存储文件
       await this.storage.putFile(noteStorageKey, newBuffer);
-
-      // 计算更专业的文件名：参考文件夹名称与提炼标题，确定最终规范文件名
-      let derivedFileTopic = refinedTitle;
-      const isPromptLikeTitle = (str: string) =>
-        str.endsWith('...的总结') ||
-        str.endsWith(' 总结') ||
-        /^(?:查看|请帮我|帮我|看一下|查一下|找一下|总结|归纳|分析|阅读|评估)/.test(str);
-
-      if (!derivedFileTopic || derivedFileTopic.length < 2 || isPromptLikeTitle(derivedFileTopic)) {
-        // 从规范专属文件夹名称中提取核心业务主题 (如 "20261104_技术架构_Microsoft Agentic AI 企业架构概览" -> "Microsoft Agentic AI 企业架构概览")
-        const folderParts = finalFolderName.replace(/^\d{8}_?/, '').split('_');
-        derivedFileTopic = folderParts.length > 1 ? folderParts.slice(1).join('_') : folderParts[0];
-      }
-      const safeFileTopic = (derivedFileTopic || '成果总结')
-        .replace(/[\\/:*?"<>|]/g, '_')
-        .replace(/\.md$/i, '')
-        .trim();
-      const newFileName = `${safeFileTopic}.md`;
 
       // Refinement updates the authoritative storage object; no sandbox mirror is written.
 
@@ -338,7 +375,7 @@ export class WorkspaceNoteAiHelper {
         readingTimeMinutes: Math.max(1, Math.ceil(charCount / 500)),
         extractedAt: now.toISOString(),
         hasExtractedText: true,
-        cleanedContent: refinedBody.slice(0, 600),
+        cleanedContent: refinedBody.slice(0, 8000),
         cleanedByAi: isAiRefined,
         aiModel: isAiRefined ? effectiveModel : 'rule_fallback',
       };
@@ -367,18 +404,141 @@ export class WorkspaceNoteAiHelper {
         // ignore
       }
 
-      // 更新索引缓存
+      // 更新索引缓存；仅在启发式兜底（未通过大模型精炼）时才回退调用规则摘要覆盖
       await this.contentIndexer.cacheExtractedText(noteStorageKey, newMarkdownText);
-      await this.digestService.generateAndSaveDigest(
-        noteNodeId,
-        noteStorageKey,
-        newFileName,
-        'text/markdown'
-      );
+      if (!isAiRefined) {
+        await this.digestService.generateAndSaveDigest(
+          noteNodeId,
+          noteStorageKey,
+          newFileName,
+          'text/markdown'
+        );
+      }
 
       this.logger.log(`Completed AI refinement for note: ${noteNodeId} -> "${newFileName}"`);
     } catch (err: any) {
       this.logger.warn(`AI refinement background task failed for folder ${folderNodeId}: ${err.message}`);
+    }
+  }
+
+  private deriveBaseNoteFileName(refinedTitle: string, finalFolderName: string): string {
+    let derivedFileTopic = refinedTitle;
+    const isPromptLikeTitle = (str: string) =>
+      str.endsWith('...的总结') ||
+      str.endsWith(' 总结') ||
+      /^(?:查看|请帮我|帮我|看一下|查一下|找一下|总结|归纳|分析|阅读|评估)/.test(str);
+
+    if (!derivedFileTopic || derivedFileTopic.length < 2 || isPromptLikeTitle(derivedFileTopic)) {
+      const folderParts = finalFolderName.replace(/^\d{8}_?/, '').split('_');
+      derivedFileTopic = folderParts.length > 1 ? folderParts.slice(1).join('_') : folderParts[0];
+    }
+    const safeFileTopic = (derivedFileTopic || '成果总结')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\.md$/i, '')
+      .trim();
+    return `${safeFileTopic}.md`;
+  }
+
+  private async persistSplitSubDocuments(params: {
+    subDocs: SubDocumentDraft[];
+    workspace: any;
+    folderNodeId: string;
+    userId: string;
+    refinedTags: string[];
+    effectiveModel: string;
+    now: Date;
+  }): Promise<void> {
+    const { subDocs, workspace, folderNodeId, userId, refinedTags, effectiveModel, now } = params;
+    let bytesDelta = BigInt(0);
+
+    for (const subDoc of subDocs) {
+      const subBuffer = Buffer.from(subDoc.markdown, 'utf-8');
+      const subFileSize = BigInt(subBuffer.length);
+      const wordCount = subDoc.markdown.split(/\s+/).filter(Boolean).length;
+      const subDigest: WorkspaceFileDigest = {
+        summary: subDoc.userPrompt ? `${subDoc.title} — ${subDoc.userPrompt.slice(0, 120)}` : subDoc.title,
+        headings: subDoc.headings.length > 0 ? subDoc.headings : [subDoc.title],
+        keyTopics: refinedTags,
+        charCount: subDoc.charCount,
+        wordCount,
+        readingTimeMinutes: subDoc.readingTimeMinutes,
+        extractedAt: now.toISOString(),
+        hasExtractedText: true,
+        cleanedContent: subDoc.markdown.slice(0, 8000),
+        cleanedByAi: true,
+        aiModel: effectiveModel,
+      };
+
+      const existingSub = await this.prisma.workspaceNode.findFirst({
+        where: {
+          workspaceId: workspace.id,
+          parentId: folderNodeId,
+          name: subDoc.fileName,
+          type: 'file',
+        },
+      });
+
+      let subNodeId: string;
+      let subStorageKey: string;
+
+      if (existingSub) {
+        subNodeId = existingSub.id;
+        subStorageKey =
+          existingSub.storagePath || `${workspace.type}/${workspace.id}/${subNodeId}_${subDoc.fileName}`;
+        await this.storage.putFile(subStorageKey, subBuffer);
+        await this.prisma.workspaceNode.update({
+          where: { id: subNodeId },
+          data: {
+            fileSize: subFileSize,
+            mimeType: 'text/markdown',
+            storagePath: subStorageKey,
+            digestJson: subDigest as any,
+          },
+        });
+        const prevSize = BigInt(existingSub.fileSize ?? 0);
+        bytesDelta += subFileSize - prevSize;
+      } else {
+        subNodeId = randomUUID();
+        subStorageKey = `${workspace.type}/${workspace.id}/${subNodeId}_${subDoc.fileName}`;
+        await this.storage.putFile(subStorageKey, subBuffer);
+        await this.prisma.workspaceNode.create({
+          data: {
+            id: subNodeId,
+            workspaceId: workspace.id,
+            parentId: folderNodeId,
+            name: subDoc.fileName,
+            type: 'file',
+            fileSize: subFileSize,
+            mimeType: 'text/markdown',
+            storagePath: subStorageKey,
+            createdBy: userId,
+            digestJson: subDigest as any,
+          },
+        });
+        bytesDelta += subFileSize;
+      }
+
+      try {
+        await this.storage.putFile(
+          `${subStorageKey}.digest.json`,
+          Buffer.from(JSON.stringify(subDigest, null, 2), 'utf-8')
+        );
+      } catch {
+        // ignore digest sidecar write failures
+      }
+
+      await this.contentIndexer.cacheExtractedText(subStorageKey, subDoc.markdown);
+    }
+
+    if (bytesDelta !== BigInt(0) && this.prisma.workspace?.update) {
+      try {
+        await this.prisma.workspace.update({
+          where: { id: workspace.id },
+          data: { usedBytes: { increment: bytesDelta } },
+        });
+      } catch (err: any) {
+        this.logger.warn(`Failed to update workspace usedBytes after sub-doc split: ${err.message}`);
+      }
     }
   }
 

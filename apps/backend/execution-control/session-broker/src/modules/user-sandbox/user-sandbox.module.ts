@@ -5,14 +5,17 @@ import { UserSandboxStorageService } from './user-sandbox-storage.service';
 import { UserSandboxContainerService } from './user-sandbox-container.service';
 import { UserSandboxHarnessService } from './user-sandbox-harness.service';
 import { UserSandboxController } from './user-sandbox.controller';
+import { UserSandboxSkillExportController } from './user-sandbox-skill-export.controller';
+import { UserSandboxSkillExportService } from './user-sandbox-skill-export.service';
 import { DockerodeContainerDriver } from './dockerode-container.driver';
 import { CONTAINER_DRIVER } from './container-driver.interface';
 
 @Module({
   imports: [LockModule],
-  controllers: [UserSandboxController],
+  controllers: [UserSandboxSkillExportController, UserSandboxController],
   providers: [
     UserSandboxStorageService,
+    UserSandboxSkillExportService,
     {
       provide: CONTAINER_DRIVER,
       useFactory: () => {
@@ -30,6 +33,7 @@ import { CONTAINER_DRIVER } from './container-driver.interface';
   ],
   exports: [
     UserSandboxStorageService,
+    UserSandboxSkillExportService,
     CONTAINER_DRIVER,
     DockerodeContainerDriver,
     UserSandboxContainerService,

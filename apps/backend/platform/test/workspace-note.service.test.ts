@@ -688,5 +688,258 @@ describe('WorkspaceNoteService', () => {
 
     expect(result.name).toBe('和omlx比较一下.md');
   });
+
+  it('should split long multi-turn topic (>= 10000 chars) into 00_总览 + sanitized per-turn sub-documents including target turn', async () => {
+    (axios.post as jest.Mock).mockResolvedValueOnce({
+      data: {
+        result: JSON.stringify({
+          folderName: '20261207_技术沉淀_Agent Skills规范演进与最佳实践',
+          title: 'Agent Skills协议解析、最佳实践与前沿评测',
+          topicSummaryScope: '汇总 Agent Skills 协议规范、工程案例与论文评测',
+          includedTurnNumbers: [1, 2, 3, 4, 5, 6],
+          tags: ['Agent Skills', 'SKILL.md', 'SkillsBench', 'MCP'],
+          summary: '系统梳理了 Agent Skills 协议规范与进阶工程实践。',
+          refinedContent: '## 一、综合总览\n整合三轮探讨的核心结构与结论。',
+          artifactsDescription: [],
+        }),
+      },
+    });
+
+    mockPrisma.workspaceNode.findUnique.mockResolvedValue({ id: 'folder-skills' });
+    mockPrisma.workspaceNode.findFirst.mockResolvedValue(null);
+    mockPrisma.workspaceNode.update.mockResolvedValue({});
+
+    const createdSubNodes: any[] = [];
+    mockPrisma.workspaceNode.create.mockImplementation((args: any) => {
+      const node = {
+        ...args.data,
+        id: args.data.id || `sub-node-${createdSubNodes.length + 1}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      createdSubNodes.push(node);
+      return node;
+    });
+
+    const turn2Body = [
+      '现在我已经收集到了足够的信息。让我整理一份全面的归纳分析。',
+      '',
+      '---',
+      '',
+      '# Agent Skills 全面解析：协议、内容、发展与高级技巧',
+      '',
+      '详细协议解析与渐进披露设计。'.repeat(280),
+      '',
+      '### 📚 资料与引用来源',
+      '1. [agentskills.io](https://agentskills.io)',
+    ].join('\n');
+
+    const turn4Body = [
+      '# 从 pdf 和 mcp-builder 看 Skill 的工程技巧',
+      '',
+      '操作型与构建型 Skill 的对比实践。'.repeat(220),
+      '',
+      '---',
+      '',
+      '注意本轮我只有阅读和检索类工具，**无法在此环境生成或写出任何文件**——草稿只能以对话形式给出。',
+      '',
+      '---',
+      '### 📚 资料与引用来源',
+      '1. [GUIDE.md](https://github.com/anthropics/skills)',
+    ].join('\n');
+
+    const targetTurnBody = [
+      '# Agent Skills 的进阶实践与用法：来自论文与一线工程的经验',
+      '',
+      'SkillsBench 量化基准表明 curated Skill 带来显著提升。'.repeat(200),
+    ].join('\n');
+
+    await aiHelper.refineFolderAndNoteWithAi({
+      folderNodeId: 'folder-skills',
+      baseFolderId: 'base-saved-dir',
+      currentFolderName: '20261207_技术调研_Agent Skills',
+      noteNodeId: 'note-skills-main',
+      noteStorageKey: 'personal/ws-1/note-skills-main.md',
+      currentNoteFileName: 'Agent Skills 的进阶实践.md',
+      dto: {
+        title: 'Agent Skills 的进阶实践与用法',
+        content: targetTurnBody,
+        userQuery: '查看网络和论文，还有没有其他skills好的实践和用法',
+        sessionId: 'chat-session-skills',
+        targetMessageId: 'msg-6',
+        contextMessages: [
+          { id: 'msg-1', role: 'user', content: '查看 Skills 这个概念，包含它的协议，内容，发展，都一些高级技巧' },
+          { id: 'msg-2', role: 'assistant', content: turn2Body },
+          { id: 'msg-3', role: 'user', content: '参考 https://github.com/anthropics/skills/tree/main/skills 里面的' },
+          { id: 'msg-4', role: 'assistant', content: turn4Body },
+          { id: 'msg-5', role: 'user', content: '查看网络和论文，还有没有其他skills好的实践和用法' },
+          { id: 'msg-6', role: 'assistant', content: targetTurnBody },
+        ],
+      },
+      userId: 'user-1',
+      workspace: { id: 'ws-1', type: 'personal', usedBytes: BigInt(1000), quotaBytes: BigInt(10_000_000) },
+      syncedArtifacts: [],
+    });
+
+    // 1. 创建了 3 个独立子文档节点（包含目标轮次本身）
+    expect(createdSubNodes).toHaveLength(3);
+    expect(createdSubNodes.map((n) => n.name)).toEqual([
+      '01_Agent Skills 全面解析：协议、内容、发展与高级技巧.md',
+      '02_从 pdf 和 mcp-builder 看 Skill 的工程技巧.md',
+      '03_Agent Skills 的进阶实践与用法：来自论文与一线工程的经验.md',
+    ]);
+    expect(createdSubNodes.every((n) => n.parentId === 'folder-skills')).toBe(true);
+
+    // 2. 主笔记节点更名为 00_总览_<主题>.md，且包含分卷导航表，不再拼接原始明细全文
+    expect(mockPrisma.workspaceNode.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'note-skills-main' },
+        data: expect.objectContaining({
+          name: '00_总览_Agent Skills协议解析、最佳实践与前沿评测.md',
+        }),
+      })
+    );
+
+    const overviewCall = mockStorage.putFile.mock.calls.find(
+      (call: any[]) => call[0] === 'personal/ws-1/note-skills-main.md'
+    );
+    expect(overviewCall).toBeDefined();
+    const overviewText = overviewCall[1].toString('utf-8');
+    expect(overviewText).toContain('doc_role: "overview"');
+    expect(overviewText).toContain('## 📑 专题分卷导航');
+    expect(overviewText).toContain('01_Agent Skills 全面解析：协议、内容、发展与高级技巧.md');
+    expect(overviewText).toContain('03_Agent Skills 的进阶实践与用法：来自论文与一线工程的经验.md');
+    expect(overviewText).toContain('*(保存锚点)*');
+    expect(overviewText).not.toContain('## 📑 同主题关联对话完整明细（自动保真补全）');
+
+    // 3. 子文档剥离了对话态开场白与工具限制提示语，但完整保留资料引用来源
+    const sub1Call = mockStorage.putFile.mock.calls.find(
+      (call: any[]) => call[0].includes('01_Agent Skills 全面解析') && !call[0].endsWith('.digest.json')
+    );
+    expect(sub1Call).toBeDefined();
+    const sub1Text = sub1Call[1].toString('utf-8');
+    expect(sub1Text).not.toContain('现在我已经收集到了足够的信息');
+    expect(sub1Text).toContain('### 📚 资料与引用来源');
+
+    const sub2Call = mockStorage.putFile.mock.calls.find(
+      (call: any[]) => call[0].includes('02_从 pdf 和 mcp-builder') && !call[0].endsWith('.digest.json')
+    );
+    expect(sub2Call).toBeDefined();
+    const sub2Text = sub2Call[1].toString('utf-8');
+    expect(sub2Text).not.toContain('注意本轮我只有阅读和检索类工具');
+    expect(sub2Text).toContain('### 📚 资料与引用来源');
+
+    const sub3Call = mockStorage.putFile.mock.calls.find(
+      (call: any[]) => call[0].includes('03_Agent Skills 的进阶实践与用法') && !call[0].endsWith('.digest.json')
+    );
+    expect(sub3Call).toBeDefined();
+    expect(sub3Call[1].toString('utf-8')).toContain('is_target_turn: true');
+
+    // 4. AI 精炼后的纯净标签与 cleanedByAi 状态不被启发式摘要覆盖
+    expect(mockDigest.generateAndSaveDigest).not.toHaveBeenCalled();
+    expect(createdSubNodes[0].digestJson.keyTopics).toEqual(['Agent Skills', 'SKILL.md', 'SkillsBench', 'MCP']);
+    expect(createdSubNodes[0].digestJson.cleanedByAi).toBe(true);
+  });
+
+  it('should ignore 00_总览_ / 02_ prefixes and particle phrases in WorkspaceDigestService.extractDigestFromText', () => {
+    const realDigestService = new WorkspaceDigestService(mockPrisma, mockStorage, mockIndexer);
+    const sampleDoc = [
+      '---',
+      'title: "Agent Skills协议解析"',
+      'tags: ["Agent Skills","SKILL.md","SkillsBench"]',
+      '---',
+      '',
+      '# Agent Skills协议解析',
+      '正文内容讨论了 mcp-builder 与渐进披露规范。',
+    ].join('\n');
+
+    const overviewDigest = realDigestService.extractDigestFromText(
+      sampleDoc,
+      '00_总览_Agent Skills协议解析.md',
+      'text/markdown'
+    );
+    expect(overviewDigest.keyTopics).toEqual(
+      expect.arrayContaining(['Agent Skills', 'SKILL.md', 'SkillsBench'])
+    );
+    expect(overviewDigest.keyTopics).not.toContain('00');
+    expect(overviewDigest.keyTopics).not.toContain('总览');
+
+    const sub2Digest = realDigestService.extractDigestFromText(
+      sampleDoc,
+      '02_从 pdf 和 mcp-builder 看 Skill 的工程技巧.md',
+      'text/markdown'
+    );
+    expect(sub2Digest.keyTopics).not.toContain('02');
+    expect(sub2Digest.keyTopics).not.toContain('的工程技巧');
+  });
+
+  it('should update existing sub-documents in place on repeated split save', async () => {
+    (axios.post as jest.Mock).mockResolvedValueOnce({
+      data: {
+        result: JSON.stringify({
+          folderName: '20261207_技术沉淀_Agent Skills规范演进与最佳实践',
+          title: 'Agent Skills协议解析',
+          includedTurnNumbers: [1, 2, 3, 4],
+          tags: ['Agent Skills'],
+          summary: '摘要',
+          refinedContent: '## 总览\n核心结论。',
+          artifactsDescription: [],
+        }),
+      },
+    });
+
+    mockPrisma.workspaceNode.findUnique.mockResolvedValue({ id: 'folder-repeat' });
+    mockPrisma.workspaceNode.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.name === '01_分卷一.md') {
+        return {
+          id: 'existing-sub-1',
+          name: '01_分卷一.md',
+          storagePath: 'personal/ws-1/existing-sub-1_01_分卷一.md',
+          fileSize: BigInt(4000),
+        };
+      }
+      return null;
+    });
+
+    const createdNodes: any[] = [];
+    mockPrisma.workspaceNode.create.mockImplementation((args: any) => {
+      createdNodes.push(args.data);
+      return { ...args.data, createdAt: new Date(), updatedAt: new Date() };
+    });
+
+    await aiHelper.refineFolderAndNoteWithAi({
+      folderNodeId: 'folder-repeat',
+      baseFolderId: 'base-saved-dir',
+      currentFolderName: '20261207_技术沉淀_Agent Skills',
+      noteNodeId: 'note-repeat-main',
+      noteStorageKey: 'personal/ws-1/note-repeat-main.md',
+      currentNoteFileName: 'test.md',
+      dto: {
+        title: '分卷二',
+        content: '# 分卷二\n' + '详细内容。'.repeat(1100),
+        userQuery: '分卷二问题',
+        sessionId: 'sess-repeat',
+        targetMessageId: 'msg-4',
+        contextMessages: [
+          { id: 'msg-1', role: 'user', content: '分卷一问题' },
+          { id: 'msg-2', role: 'assistant', content: '# 分卷一\n' + '基础内容。'.repeat(1100) },
+          { id: 'msg-3', role: 'user', content: '分卷二问题' },
+          { id: 'msg-4', role: 'assistant', content: '# 分卷二\n' + '详细内容。'.repeat(1100) },
+        ],
+      },
+      userId: 'user-1',
+      workspace: { id: 'ws-1', type: 'personal', usedBytes: BigInt(10_000) },
+      syncedArtifacts: [],
+    });
+
+    // 01_分卷一.md 走原地更新，仅新建 02_分卷二.md
+    expect(createdNodes).toHaveLength(1);
+    expect(createdNodes[0].name).toBe('02_分卷二.md');
+    expect(mockPrisma.workspaceNode.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'existing-sub-1' },
+      })
+    );
+  });
 });
 

@@ -9,12 +9,25 @@ import ssl
 import inspect
 import time
 
-# Set SSL certificates
-os.environ['SSL_CERT_FILE'] = 'CERT_FILE_PATH'
-os.environ['REQUESTS_CA_BUNDLE'] = 'CERT_FILE_PATH'
+# Load runtime configuration from JSON file passed via sys.argv[1] (no string interpolation)
+with open(sys.argv[1], 'r', encoding='utf-8') as _cfg_f:
+    _CONFIG = json.load(_cfg_f)
 
-# Create unverified SSL context for sandbox use
-_ssl_context = ssl._create_unverified_context()
+_CERT_PATH = _CONFIG.get('cert_path') or ''
+_INPUT_FILE = _CONFIG['input_file']
+_ACTIVITY_FILE = _CONFIG['activity_file']
+_RESULT_FILE = _CONFIG['result_file']
+_FN_NAME = _CONFIG['fn_name']
+_ATTEMPT_NUMBER = int(_CONFIG.get('attempt', 1))
+_MAX_RESPONSE_BYTES = int(_CONFIG.get('max_response_bytes', 10 * 1024 * 1024))
+
+# Set SSL certificates and use verified TLS context
+if _CERT_PATH and os.path.exists(_CERT_PATH):
+    os.environ['SSL_CERT_FILE'] = _CERT_PATH
+    os.environ['REQUESTS_CA_BUNDLE'] = _CERT_PATH
+    _ssl_context = ssl.create_default_context(cafile=_CERT_PATH)
+else:
+    _ssl_context = ssl.create_default_context()
 
 # Create mock temporalio module hierarchy
 class MockActivityLogger:
@@ -41,7 +54,7 @@ class MockActivityInfo:
         self.workflow_run_id = 'sandbox-workflow-run-id'
         self.workflow_id = 'sandbox-workflow-id'
         self.activity_id = 'sandbox-activity-id'
-        self.attempt = ATTEMPT_NUMBER
+        self.attempt = _ATTEMPT_NUMBER
 
 class MockActivity:
     def defn(self, name=None, **kwargs):
@@ -275,9 +288,9 @@ class MockRequests:
             try:
                 req = urllib.request.Request(normalized_url, headers=req_headers)
                 with urllib.request.urlopen(req, timeout=timeout or 30, context=_ssl_context) as r:
-                    return MockResponse(r.status, r.read(), dict(r.headers), url=normalized_url, exceptions_source=self)
+                    return MockResponse(r.status, r.read(_MAX_RESPONSE_BYTES), dict(r.headers), url=normalized_url, exceptions_source=self)
             except urllib.error.HTTPError as e:
-                body = e.read() if e.fp else b''
+                body = e.read(_MAX_RESPONSE_BYTES) if e.fp else b''
                 response_headers = dict(e.headers) if e.headers else {}
                 return MockResponse(e.code, body, response_headers, url=normalized_url, reason=str(e), exceptions_source=self)
             except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -304,19 +317,17 @@ class MockRequests:
             urllib.parse.quote(parsed.query, safe='=&%/:,+-._~'),
             parsed.fragment,
         ))
-        for attempt in range(3):
-            try:
-                req = urllib.request.Request(normalized_url, data=body, headers=request_headers, method='POST')
-                with urllib.request.urlopen(req, timeout=timeout or 30, context=_ssl_context) as r:
-                    return MockResponse(r.status, r.read(), dict(r.headers), url=normalized_url, exceptions_source=self)
-            except urllib.error.HTTPError as e:
-                body_bytes = e.read() if e.fp else b''
-                response_headers = dict(e.headers) if e.headers else {}
-                return MockResponse(e.code, body_bytes, response_headers, url=normalized_url, reason=str(e), exceptions_source=self)
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                if attempt >= 2:
-                    raise self.ConnectionError(str(e))
-                time.sleep(0.25 * (2 ** attempt))
+        # Do not blindly retry non-idempotent POST requests
+        try:
+            req = urllib.request.Request(normalized_url, data=body, headers=request_headers, method='POST')
+            with urllib.request.urlopen(req, timeout=timeout or 30, context=_ssl_context) as r:
+                return MockResponse(r.status, r.read(_MAX_RESPONSE_BYTES), dict(r.headers), url=normalized_url, exceptions_source=self)
+        except urllib.error.HTTPError as e:
+            body_bytes = e.read(_MAX_RESPONSE_BYTES) if e.fp else b''
+            response_headers = dict(e.headers) if e.headers else {}
+            return MockResponse(e.code, body_bytes, response_headers, url=normalized_url, reason=str(e), exceptions_source=self)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise self.ConnectionError(str(e))
 
 mock_requests = MockRequests()
 sys.modules['temporalio'] = mock_temporalio
@@ -338,27 +349,27 @@ namespace = {
 }
 
 try:
-    with open('INPUT_FILE', 'r') as f: input_data = json.load(f)
-    with open('ACTIVITY_FILE', 'r') as f: activity_code = f.read()
+    with open(_INPUT_FILE, 'r', encoding='utf-8') as f: input_data = json.load(f)
+    with open(_ACTIVITY_FILE, 'r', encoding='utf-8') as f: activity_code = f.read()
 
     try:
-        exec(compile(activity_code, 'ACTIVITY_FILE', 'exec'), namespace)
+        exec(compile(activity_code, _ACTIVITY_FILE, 'exec'), namespace)
     except Exception as e:
-        with open('RESULT_FILE', 'w') as f:
+        with open(_RESULT_FILE, 'w', encoding='utf-8') as f:
             json.dump({"error": f"Compilation Error: {str(e)}", "traceback": traceback.format_exc(), "success": False}, f)
         sys.exit(1)
 
-    target = namespace.get('FN_NAME')
+    target = namespace.get(_FN_NAME)
     if target is None:
         for name, obj in namespace.items():
-            if name.lower() == 'FN_NAME'.lower() and (callable(obj) or isinstance(obj, type)):
+            if name.lower() == _FN_NAME.lower() and (callable(obj) or isinstance(obj, type)):
                 target = obj; break
     if target is None:
         valid_items = [obj for name, obj in namespace.items() if (callable(obj) or isinstance(obj, type)) and not name.startswith('__') and name not in ['temporalio', 'activity', 'workflow', 'requests', 'asyncio', 'types', 'json', 'sys', 'os', 'traceback']]
         if len(valid_items) == 1: target = valid_items[0]
 
     if target is None:
-        with open('RESULT_FILE', 'w') as f: json.dump({"error": "Target 'FN_NAME' not found", "success": False}, f)
+        with open(_RESULT_FILE, 'w', encoding='utf-8') as f: json.dump({"error": f"Target '{_FN_NAME}' not found", "success": False}, f)
         sys.exit(1)
 
     result = None
@@ -368,19 +379,27 @@ try:
         mock_workflow.active_instance = instance
         result = instance.run(input_data) if hasattr(instance, 'run') else None
     else:
-        try: result = target(input_data)
-        except TypeError:
-            try: result = target()
-            except TypeError: result = target(None)
+        sig = inspect.signature(target)
+        positional_params = [
+            p for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_var_positional = any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+        )
+        if has_var_positional or len(positional_params) >= 1:
+            result = target(input_data)
+        else:
+            result = target()
 
     if asyncio.iscoroutine(result):
-        result = asyncio.get_event_loop().run_until_complete(result)
+        result = asyncio.run(result)
 
-    with open('RESULT_FILE', 'w') as f:
+    with open(_RESULT_FILE, 'w', encoding='utf-8') as f:
         json.dump({"result": result, "error": None, "success": True}, f)
 
 except Exception as e:
-    with open('RESULT_FILE', 'w') as f:
+    with open(_RESULT_FILE, 'w', encoding='utf-8') as f:
         json.dump({
             "error": str(e),
             "traceback": traceback.format_exc(),

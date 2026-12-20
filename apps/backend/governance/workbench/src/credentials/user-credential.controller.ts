@@ -9,7 +9,7 @@ Put,
 Query,
 Request
 } from '@nestjs/common';
-import { Public } from '@ops/identity-access';
+import { InternalOnly } from '@ops/identity-access';
 import { UserCredentialVaultService } from './user-credential-vault.service';
 import {
 BindSkillCredentialDto,
@@ -120,7 +120,7 @@ export class UserCredentialController {
   }
 }
 
-@Public()
+@InternalOnly()
 @Controller(['internal/credentials', 'api/internal/credentials'])
 export class InternalUserCredentialController {
   constructor(

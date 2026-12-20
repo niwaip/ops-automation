@@ -26,14 +26,7 @@ RUN if [ -f /etc/apt/sources.list ]; then \
       sed -i 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; \
     fi
 
-# Install Node.js 20 (needed for Playwright)
-RUN apt-get update && apt-get install -y curl && \
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y nodejs && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install dependencies
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     # X11 and display
     xvfb \
     x11-utils \
@@ -84,78 +77,49 @@ RUN apt-get update && apt-get install -y \
     lsb-release \
     xdg-utils \
     # Chinese fonts support
-    fonts-wqy-microhei \
     fonts-noto-cjk \
     # Utils
     python3 \
     python3-pip \
     net-tools \
     procps \
-    sudo \
     gosu \
     socat \
+    && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python Playwright for AI control mode (use China mirror)
 RUN pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
-    pip3 install playwright && \
+    pip3 install --no-cache-dir playwright && \
     python3 -m playwright install chromium && \
-    echo "=== Python Playwright installed ===" && \
     python3 -c "from playwright.sync_api import sync_playwright; print('Playwright Python OK')"
 
-# Set up Chromium from Python Playwright installation
-RUN echo "=== Playwright cache contents ===" && \
-    ls -la /root/.cache/ms-playwright/ && \
-    CHROMIUM_DIR=$(ls -d /root/.cache/ms-playwright/chromium-* 2>/dev/null | head -1) && \
-    if [ -n "$CHROMIUM_DIR" ]; then \
-        echo "Found Chromium dir: ${CHROMIUM_DIR}" && \
-        ls -la "${CHROMIUM_DIR}/" && \
-        CHROME_BIN=$(find "${CHROMIUM_DIR}" -type f -name "chrome" | head -1) && \
-        echo "Chrome binary: ${CHROME_BIN}" && \
-        mv "${CHROMIUM_DIR}" /opt/chromium && \
-        CHROME_BIN=$(find /opt/chromium -type f -name "chrome" | head -1) && \
-        test -n "$CHROME_BIN" && \
-        ln -sf "$CHROME_BIN" /opt/chromium/chrome && \
-        ln -sf /opt/chromium/chrome /usr/bin/google-chrome && \
-        chmod +x "$CHROME_BIN" /opt/chromium/chrome && \
-        chmod -R a+rx /opt/chromium && \
-        ln -sf /opt/chromium /root/.cache/ms-playwright/chromium-$(basename "${CHROMIUM_DIR}" | sed 's/chromium-//') && \
-        ls -la /usr/bin/google-chrome && \
-        ls -la /opt/chromium && \
-        ls -la "$(dirname "$CHROME_BIN")"; \
-    else \
-        echo "No Chromium found, using npm playwright"; \
-        npm config set registry https://registry.npmmirror.com && \
-        npm install -g playwright && \
-        npx playwright install chromium --with-deps && \
-        CHROMIUM_DIR=$(ls -d /root/.cache/ms-playwright/chromium-* | head -1) && \
-        mv "${CHROMIUM_DIR}" /opt/chromium && \
-        CHROME_BIN=$(find /opt/chromium -type f -name "chrome" | head -1) && \
-        test -n "$CHROME_BIN" && \
-        ln -sf "$CHROME_BIN" /opt/chromium/chrome && \
-        ln -sf /opt/chromium/chrome /usr/bin/google-chrome && \
-        chmod +x "$CHROME_BIN" /opt/chromium/chrome; \
-    fi && \
-    ls -la /root/.cache/ms-playwright/
+# Expose Chromium binary installed by Python Playwright at /opt/chromium
+RUN CHROMIUM_DIR=$(ls -d /root/.cache/ms-playwright/chromium-* 2>/dev/null | head -1) && \
+    test -n "$CHROMIUM_DIR" && \
+    mv "${CHROMIUM_DIR}" /opt/chromium && \
+    CHROME_BIN=$(find /opt/chromium -type f -name "chrome" | head -1) && \
+    test -n "$CHROME_BIN" && \
+    ln -sf "$CHROME_BIN" /opt/chromium/chrome && \
+    ln -sf /opt/chromium/chrome /usr/bin/google-chrome && \
+    chmod +x "$CHROME_BIN" /opt/chromium/chrome && \
+    chmod -R a+rx /opt/chromium && \
+    ln -sf /opt/chromium /root/.cache/ms-playwright/chromium-$(basename "${CHROMIUM_DIR}" | sed 's/chromium-//')
 
-# Create non-root user for Chrome
+# Create non-root user for Chrome and required directories
 RUN useradd -m -s /bin/bash chrome \
-    && mkdir -p /home/chrome/downloads \
-    && chown -R chrome:chrome /home/chrome
+    && mkdir -p /home/chrome/downloads /tmp/.X11-unix /tmp/codegen /scripts \
+    && chown -R chrome:chrome /home/chrome \
+    && chmod 1777 /tmp/.X11-unix
 
 # Copy startup and runtime scripts
-COPY docker/browser-chrome/scripts/start.sh /start.sh
-COPY docker/browser-chrome/scripts/start-recorder.sh /start-recorder.sh
-COPY docker/browser-chrome/scripts/entrypoint.sh /entrypoint.sh
-COPY docker/browser-chrome/scripts/healthcheck.sh /healthcheck.sh
-COPY docker/browser-chrome/scripts/codegen-api.py /scripts/codegen-api.py
+COPY --chmod=755 docker/browser-chrome/scripts/start.sh /start.sh
+COPY --chmod=755 docker/browser-chrome/scripts/start-recorder.sh /start-recorder.sh
+COPY --chmod=755 docker/browser-chrome/scripts/entrypoint.sh /entrypoint.sh
+COPY --chmod=755 docker/browser-chrome/scripts/healthcheck.sh /healthcheck.sh
+COPY --chmod=755 docker/browser-chrome/scripts/codegen-api.py /scripts/codegen-api.py
 COPY docker/browser-chrome/scripts/codegen_runtime.py /scripts/codegen_runtime.py
 COPY docker/browser-chrome/scripts/codegen_ai_control.py /scripts/codegen_ai_control.py
-COPY docker/browser-chrome/scripts/execute-actions.js /scripts/execute-actions.js
-RUN chmod +x /start.sh /start-recorder.sh /entrypoint.sh /healthcheck.sh /scripts/codegen-api.py /scripts/execute-actions.js
-
-# Create necessary directories
-RUN mkdir -p /tmp/.X11-unix /tmp/codegen /scripts && chmod 1777 /tmp/.X11-unix
 
 # Expose ports
 # 8080 - noVNC web interface

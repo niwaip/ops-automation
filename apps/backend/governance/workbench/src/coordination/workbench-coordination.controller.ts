@@ -15,7 +15,7 @@ import {
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
-import { Public } from '@ops/identity-access';
+import { Public, Roles } from '@ops/identity-access';
 import {
   CreateCoordinationTaskDto,
   QueryCollaboratorsDto,
@@ -193,18 +193,21 @@ export class WorkbenchCoordinationController {
   // ==========================================
 
   @Get('admin/available-base-workflows')
+  @Roles('admin')
   @ApiOperation({ summary: '获取底层普通工作流资产（供组装勾选）' })
   async getAvailableBaseWorkflows() {
     return await this.orgWorkflowService.getAvailableBaseWorkflows();
   }
 
   @Post('admin/base-workflows')
+  @Roles('admin')
   @ApiOperation({ summary: '注册用户创建或 AI 生成的流程专用原子工作流' })
   async registerBaseWorkflow(@Body() body: AvailableBaseWorkflowItem) {
     return await this.orgWorkflowService.registerCustomBaseWorkflow(body);
   }
 
   @Delete('admin/base-workflows/:id')
+  @Roles('admin')
   @ApiOperation({ summary: '删除指定的流程专用原子工作流' })
   async deleteBaseWorkflow(@Param('id') id: string) {
     const success = await this.orgWorkflowService.deleteCustomBaseWorkflow(id);
@@ -212,6 +215,7 @@ export class WorkbenchCoordinationController {
   }
 
   @Delete('admin/base-workflows')
+  @Roles('admin')
   @ApiOperation({ summary: '清空所有流程专用原子工作流' })
   async clearAllBaseWorkflows() {
     await this.orgWorkflowService.clearAllCustomBaseWorkflows();
@@ -219,18 +223,21 @@ export class WorkbenchCoordinationController {
   }
 
   @Post('admin/ai-draft-stage-flow')
+  @Roles('admin')
   @ApiOperation({ summary: '通过 AI 对话生成符合固定契约的流程专用原子工作流草稿' })
   async generateStageFlowAiDraft(@Body() body: GenerateStageFlowAiDraftDto) {
     return await this.stageFlowAiDraftService.generateDraft(body);
   }
 
   @Get('admin/workflows')
+  @Roles('admin')
   @ApiOperation({ summary: '管理员获取全量企业工作流（草稿+已发布）及全景统计' })
   async listAdminWorkflows() {
     return await this.orgWorkflowService.listAdminWorkflows();
   }
 
   @Post('admin/workflows')
+  @Roles('admin')
   @ApiOperation({ summary: '管理员新建企业工作流（基于底层工作流组装与流程定义）' })
   async createWorkflow(
     @Request() req: any,
@@ -241,12 +248,14 @@ export class WorkbenchCoordinationController {
   }
 
   @Get('admin/workflows/:id')
+  @Roles('admin')
   @ApiOperation({ summary: '获取企业工作流详情' })
   getWorkflowDetail(@Param('id') id: string) {
     return this.orgWorkflowService.getWorkflowById(id);
   }
 
   @Put('admin/workflows/:id')
+  @Roles('admin')
   @ApiOperation({ summary: '更新企业工作流配置、组装与流程定义' })
   async updateWorkflow(
     @Param('id') id: string,
@@ -256,6 +265,7 @@ export class WorkbenchCoordinationController {
   }
 
   @Post('admin/workflows/:id/publish')
+  @Roles('admin')
   @ApiOperation({ summary: '管理员发布或下架企业工作流' })
   async togglePublish(
     @Param('id') id: string,
@@ -265,6 +275,7 @@ export class WorkbenchCoordinationController {
   }
 
   @Delete('admin/workflows/:id')
+  @Roles('admin')
   @ApiOperation({ summary: '删除企业工作流' })
   async deleteWorkflow(@Param('id') id: string) {
     await this.orgWorkflowService.deleteWorkflow(id);
@@ -272,6 +283,7 @@ export class WorkbenchCoordinationController {
   }
 
   @Put('admin/workflows/:id/permissions')
+  @Roles('admin')
   @ApiOperation({ summary: '配置企业工作流授权角色' })
   async updateWorkflowPermissions(
     @Param('id') id: string,
@@ -281,12 +293,14 @@ export class WorkbenchCoordinationController {
   }
 
   @Get('admin/workflows/:id/requests')
+  @Roles('admin')
   @ApiOperation({ summary: '获取企业工作流权限开通申请列表' })
   listWorkflowAccessRequests(@Param('id') id: string) {
     return this.orgWorkflowService.listAccessRequests(id);
   }
 
   @Post('admin/access-requests/:requestId/review')
+  @Roles('admin')
   @ApiOperation({ summary: '管理员审核企业工作流权限开通申请' })
   async reviewAccessRequest(
     @Request() req: any,

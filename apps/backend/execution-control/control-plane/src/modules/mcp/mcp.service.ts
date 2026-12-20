@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import { Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import axios from 'axios';
@@ -570,16 +571,23 @@ export class McpService {
   private async resolveInvoker(
     headers?: IncomingHttpHeaders
   ): Promise<{ id: string; role: string; username: string }> {
-    const internalSecret = process.env.INTERNAL_API_SHARED_SECRET || process.env.JWT_SECRET;
+    const internalSecret =
+      process.env.INTERNAL_API_SHARED_SECRET ||
+      (process.env.NODE_ENV !== 'production' ? process.env.JWT_SECRET : undefined);
     const internalAuth = headers?.['x-internal-auth'];
     const internalUserId = headers?.['x-user-id'];
     const internalUserRole = headers?.['x-user-role'];
     const internalUsername = headers?.['x-user-name'];
 
+    const internalAuthValid = (() => {
+      if (!internalSecret || typeof internalAuth !== 'string' || !internalAuth) return false;
+      const provBuf = Buffer.from(internalAuth);
+      const expBuf = Buffer.from(internalSecret);
+      return provBuf.length === expBuf.length && crypto.timingSafeEqual(provBuf, expBuf);
+    })();
+
     if (
-      internalSecret &&
-      typeof internalAuth === 'string' &&
-      internalAuth === internalSecret &&
+      internalAuthValid &&
       typeof internalUserId === 'string' &&
       internalUserId.trim()
     ) {

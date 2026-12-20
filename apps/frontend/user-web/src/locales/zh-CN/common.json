@@ -44,6 +44,8 @@
   "user_menu": {
     "email_connection": "个人邮箱连接",
     "email_connection_desc": "配置专属工作/私人邮箱与发信授权",
+    "change_password": "修改密码",
+    "change_password_desc": "更新当前账号的登录密码",
     "logout": "退出登录",
     "logout_desc": "清除当前会话并返回登录页",
     "not_logged_in": "未登录",

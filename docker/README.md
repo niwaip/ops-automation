@@ -31,7 +31,7 @@ Docker 体系负责整个仓库的基础设施、后端服务及测试环境的�
 
 | 启动模式 | 典型命令 | 包含服务与职责 | 容器数 |
 | :--- | :--- | :--- | :--- |
-| **`dev`** (默认核心) | `./docker/start-smart.sh dev up -d` | 基础设施 (`postgres`, `redis`) + 核心控制 (`platform`, `session-broker`, `control-plane`, `ai-orchestrator`) + 文档引擎 (`carbone-engine`) + 核心前端 (`portal`, `user-web`) + 初始化 (`workspace-deps-init`) | **10 个** |
+| **`dev`** (默认核心) | `./docker/start-smart.sh dev up -d` | 基础设施 (`postgres`, `redis`) + 核心控制 (`platform`, `mcp-client-runner`, `session-broker`, `control-plane`, `ai-orchestrator`) + 文档引擎 (`carbone-engine`) + 核心前端 (`portal`, `user-web`) + 初始化 (`workspace-deps-init`) | **11 个** |
 | **`dev:browser`** | `./docker/start-smart.sh dev:browser up -d` | 核心栈 + 浏览器自动化 (`browser-worker`, `browser-chrome`, `browser-template`, `browser-semantics`) | 14 个 |
 | **`dev:workflow`** | `./docker/start-smart.sh dev:workflow up -d` | 核心栈 + Temporal 工作流引擎 (`temporal`, `temporal-ui`, `sandbox-worker`, `temporal-worker`) | 14 个 |
 | **`dev:doc`** | `./docker/start-smart.sh dev:doc up -d` | 核心栈 + 报表服务 (`report`) | 11 个 |

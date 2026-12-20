@@ -1,4 +1,4 @@
-import { IsEmail, IsEnum, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsEnum, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 export class LoginDto {
   @IsString()
@@ -25,8 +25,9 @@ export class RegisterDto {
   @IsEmail()
   email?: string;
 
-  @IsEnum(['employee', 'admin', 'agent'])
-  role: 'employee' | 'admin' | 'agent';
+  @IsOptional()
+  @IsEnum(['employee'])
+  role?: 'employee' | 'admin' | 'agent';
 }
 
 export class RefreshTokenDto {
@@ -37,6 +38,17 @@ export class RefreshTokenDto {
 export class SwitchOrgDto {
   @IsUUID()
   orgId: string;
+}
+
+export class ChangePasswordDto {
+  @IsString()
+  @IsNotEmpty()
+  currentPassword: string;
+
+  @IsString()
+  @MinLength(6)
+  @MaxLength(128)
+  newPassword: string;
 }
 
 export class SsoStartQueryDto {

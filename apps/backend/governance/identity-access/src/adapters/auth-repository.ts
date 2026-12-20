@@ -53,6 +53,7 @@ export interface IdentityAccessAuthRepository {
   findUserByEmail(email: string): Promise<IdentityAccessAuthUserRecord | null>;
   findUserById(userId: string): Promise<IdentityAccessAuthUserRecord | null>;
   updateLastLoginAt(userId: string): Promise<void>;
+  updatePasswordHash(userId: string, passwordHash: string): Promise<void>;
   createUser(input: {
     username: string;
     passwordHash: string;
