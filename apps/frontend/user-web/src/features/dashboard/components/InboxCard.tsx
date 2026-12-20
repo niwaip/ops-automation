@@ -8,10 +8,11 @@ import {
   Typography,
 } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ExecutionDto } from "@ops/user-core";
 import { useWorkbenchInbox } from "../hooks/useWorkbenchInbox";
+import { usePendingMcpConfirmations } from "../hooks/usePendingMcpConfirmations";
 import { InboxList } from "./InboxList";
 import styles from "../pages/DashboardPage.module.css";
 
@@ -49,6 +50,18 @@ export function InboxCard({
   const [internalRefreshing, setInternalRefreshing] = useState(false);
 
   const {
+    pendingMcpItems,
+    isPendingMcpError,
+    busyMcpId,
+    confirmMcp,
+    cancelMcp,
+    refetchPendingMcp,
+  } = usePendingMcpConfirmations(message);
+
+  const totalInterventionCount = priorityItems.length + pendingMcpItems.length;
+  const userSelectedFilterRef = useRef(false);
+
+  const {
     inboxDraft,
     setInboxDraft,
     inboxFilter,
@@ -68,8 +81,19 @@ export function InboxCard({
   } = useWorkbenchInbox({
     message,
     onTodoCreated,
-    defaultFilter: priorityItems.length > 0 ? "intervention" : "unprocessed",
+    defaultFilter: totalInterventionCount > 0 ? "intervention" : "unprocessed",
   });
+
+  useEffect(() => {
+    if (!userSelectedFilterRef.current && pendingMcpItems.length > 0 && inboxFilter === "unprocessed") {
+      setInboxFilter("intervention");
+    }
+  }, [inboxFilter, pendingMcpItems.length, setInboxFilter]);
+
+  const handleFilterChange = (next: typeof inboxFilter) => {
+    userSelectedFilterRef.current = true;
+    setInboxFilter(next);
+  };
 
   const handleRefresh = async () => {
     if (onRefresh) {
@@ -78,7 +102,7 @@ export function InboxCard({
     }
     try {
       setInternalRefreshing(true);
-      await refreshInbox();
+      await Promise.all([refreshInbox(), refetchPendingMcp()]);
       void message.success(t("inbox.refresh_success", "已刷新 GTD 收集箱"));
     } finally {
       setInternalRefreshing(false);
@@ -98,14 +122,14 @@ export function InboxCard({
       }
       extra={
         <Space size={6}>
-          {priorityItems.length > 0 ? (
+          {totalInterventionCount > 0 ? (
             <Tag
               color={inboxFilter === "intervention" ? "error" : "default"}
               bordered={false}
               style={{ cursor: "pointer" }}
-              onClick={() => setInboxFilter("intervention")}
+              onClick={() => handleFilterChange("intervention")}
             >
-              {t("inbox.pending_intervention", "待介入")} {priorityItems.length}
+              {t("inbox.pending_intervention", "待介入")} {totalInterventionCount}
             </Tag>
           ) : null}
           {inboxSummary.unprocessed > 0 ? (
@@ -113,7 +137,7 @@ export function InboxCard({
               color={inboxFilter === "unprocessed" ? "warning" : "default"}
               bordered={false}
               style={{ cursor: "pointer" }}
-              onClick={() => setInboxFilter("unprocessed")}
+              onClick={() => handleFilterChange("unprocessed")}
             >
               {t("inbox.pending_clarification", "待整理")} {inboxSummary.unprocessed}
             </Tag>
@@ -122,7 +146,7 @@ export function InboxCard({
             color={inboxFilter === "clarified_archived" ? "cyan" : "default"}
             bordered={false}
             style={{ cursor: "pointer" }}
-            onClick={() => setInboxFilter("clarified_archived")}
+            onClick={() => handleFilterChange("clarified_archived")}
           >
             {t("inbox.clarified_archived", "已厘清/归档")} {inboxSummary.clarified + inboxSummary.archived}
           </Tag>
@@ -130,7 +154,7 @@ export function InboxCard({
             color={inboxFilter === "all" ? "blue" : "default"}
             bordered={false}
             style={{ cursor: "pointer" }}
-            onClick={() => setInboxFilter("all")}
+            onClick={() => handleFilterChange("all")}
           >
             {t("inbox.all", "全部")} {inboxSummary.total}
           </Tag>
@@ -154,6 +178,12 @@ export function InboxCard({
           clarifyingIds={clarifyingIds}
           isSyncingEmail={isSyncingEmail}
           priorityItems={priorityItems}
+          pendingMcpItems={pendingMcpItems}
+          isPendingMcpError={isPendingMcpError}
+          busyMcpId={busyMcpId}
+          onConfirmMcp={(id) => void confirmMcp(id)}
+          onCancelMcp={(id) => void cancelMcp(id)}
+          onRetryMcp={() => void refetchPendingMcp()}
           onOpenExecution={onOpenExecution}
           onIgnorePriorityItem={onIgnorePriorityItem}
           onIgnoreAllPriorityItems={onIgnoreAllPriorityItems}
@@ -162,7 +192,7 @@ export function InboxCard({
           getExecutionDisplayDescription={getExecutionDisplayDescription}
           getExecutionDisplayTime={getExecutionDisplayTime}
           getSkillDisplayName={getSkillDisplayName}
-          onFilterChange={setInboxFilter}
+          onFilterChange={handleFilterChange}
           onDraftChange={setInboxDraft}
           onQuickIngest={handleQuickIngest}
           onSyncEmail={handleSyncEmail}

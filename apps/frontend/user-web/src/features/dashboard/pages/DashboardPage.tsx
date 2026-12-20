@@ -80,6 +80,7 @@ export function DashboardPage() {
         queryClient.invalidateQueries(['workbench-inbox']),
         queryClient.invalidateQueries(['workbench-inbox-summary']),
         queryClient.invalidateQueries(['workbench-inbox-summary-for-todos']),
+        queryClient.invalidateQueries(['mcp-pending-invocations']),
         queryClient.invalidateQueries(['workbench-todos-summary']),
         queryClient.invalidateQueries(['workbench-todos']),
         queryClient.invalidateQueries(['workbench-coordination-sent-tasks']),

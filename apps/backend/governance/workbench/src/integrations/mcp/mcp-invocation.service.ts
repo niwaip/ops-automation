@@ -8,6 +8,8 @@ import { assertId, digest, McpActor } from './mcp.types';
 import { redactTransportSecret } from './mcp-secret-redaction';
 export { redactTransportSecret } from './mcp-secret-redaction';
 
+const CONFIRMATION_TTL_MS = 10 * 60 * 1000;
+
 @Injectable()
 export class McpInvocationService {
   private readonly ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
@@ -37,7 +39,7 @@ export class McpInvocationService {
       return this.response(existing);
     }
     if (binding.effect !== 'read') return { invocationId: invocation.id, status: 'awaiting_confirmation',
-      message: '该操作可能修改外部数据，请在连接页面核对并确认', toolName: binding.remoteName, arguments: args };
+      message: '该操作可能修改外部数据，请在对话卡片或工作台 GTD 收集箱「待介入」中核对并确认', toolName: binding.remoteName, arguments: args };
     return this.execute(actor, connection, binding, invocation.id, args);
   }
 
@@ -46,13 +48,32 @@ export class McpInvocationService {
     const invocation = await this.db.mcpInvocation.findFirst({ where: { id, userId: actor.userId } });
     if (!invocation) throw new ForbiddenException('无权确认此操作');
     if (invocation.status !== 'awaiting_confirmation') return this.response(invocation);
-    if (Date.now() - new Date(invocation.createdAt).getTime() > 10 * 60000) throw new BadRequestException('确认已过期，请重新发起');
+    if (Date.now() - new Date(invocation.createdAt).getTime() > CONFIRMATION_TTL_MS) throw new BadRequestException('确认已过期，请重新发起');
     const saved = invocation.result;
     const { connection, binding } = await this.access.binding(actor, invocation.bindingId, saved.mode);
     await this.auth.token(actor, connection);
     const claimed = await this.db.mcpInvocation.updateMany({ where: { id, userId: actor.userId, status: 'awaiting_confirmation' }, data: { status: 'dispatched', result: { approvedBy: actor.userId } } });
     if (!claimed.count) throw new ConflictException('该操作已确认，请查看执行状态');
     return this.execute(actor, connection, binding, id, saved.arguments);
+  }
+
+  async cancel(actor: McpActor, id: string) {
+    assertId(id);
+    const invocation = await this.db.mcpInvocation.findFirst({ where: { id, userId: actor.userId } });
+    if (!invocation) throw new ForbiddenException('无权取消此操作');
+    if (invocation.status !== 'awaiting_confirmation') return this.response(invocation);
+    const saved = invocation.result && typeof invocation.result === 'object' && !Array.isArray(invocation.result)
+      ? invocation.result
+      : {};
+    const claimed = await this.db.mcpInvocation.updateMany({
+      where: { id, userId: actor.userId, status: 'awaiting_confirmation' },
+      data: { status: 'cancelled', result: { ...saved, cancelledBy: actor.userId, cancelledAt: new Date().toISOString() } },
+    });
+    if (!claimed.count) {
+      const latest = await this.db.mcpInvocation.findFirst({ where: { id, userId: actor.userId } });
+      return latest ? this.response(latest) : { invocationId: id, status: 'cancelled' };
+    }
+    return { invocationId: id, status: 'cancelled' };
   }
 
   async status(actor: McpActor, id: string) {
@@ -64,14 +85,39 @@ export class McpInvocationService {
   }
 
   async pending(actor: McpActor) {
-    const rows = await this.db.mcpInvocation.findMany({ where: { userId: actor.userId, status: 'awaiting_confirmation' }, orderBy: { createdAt: 'desc' }, take: 50 });
+    const cutoff = new Date(Date.now() - CONFIRMATION_TTL_MS);
+    const rows = await this.db.mcpInvocation.findMany({
+      where: { userId: actor.userId, status: 'awaiting_confirmation', createdAt: { gte: cutoff } },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    if (rows.length === 0) return [];
+    const connectionIds = Array.from(new Set(rows.map((r: any) => r.connectionId)));
+    const bindingIds = Array.from(new Set(rows.map((r: any) => r.bindingId)));
+    const [connections, bindings] = await Promise.all([
+      this.db.mcpConnection.findMany({ where: { id: { in: connectionIds } } }),
+      this.db.mcpToolBinding.findMany({ where: { id: { in: bindingIds } } }),
+    ]);
+    const connectionMap = new Map<string, any>(connections.map((c: any) => [c.id, c]));
+    const bindingMap = new Map<string, any>(bindings.map((b: any) => [b.id, b]));
     const visible: any[] = [];
     for (const row of rows) {
-      try {
-        const connection = await this.access.connection(actor, row.connectionId);
-        const binding = await this.db.mcpToolBinding.findUnique({ where: { id: row.bindingId } });
-        visible.push({ ...this.response(row), connectionName: connection.name, toolName: binding?.remoteName });
-      } catch { /* no cross-org history */ }
+      const connection = connectionMap.get(row.connectionId);
+      if (!connection) continue;
+      // Match McpAccessService.connection visibility rules without N+1 queries.
+      const allowed = connection.scope === 'personal'
+        ? connection.ownerUserId === actor.userId
+        : Boolean(actor.orgId && connection.orgId === actor.orgId);
+      if (!allowed) continue;
+      const binding = bindingMap.get(row.bindingId);
+      const createdMs = new Date(row.createdAt).getTime();
+      visible.push({
+        ...this.response(row),
+        connectionName: connection.name,
+        toolName: binding?.remoteName,
+        createdAt: new Date(createdMs).toISOString(),
+        expiresAt: new Date(createdMs + CONFIRMATION_TTL_MS).toISOString(),
+      });
     }
     return visible;
   }

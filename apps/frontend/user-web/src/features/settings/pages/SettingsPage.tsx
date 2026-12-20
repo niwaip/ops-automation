@@ -1,4 +1,4 @@
-import { MessageOutlined, MailOutlined, SettingOutlined, KeyOutlined, BankOutlined, LockOutlined } from '@ant-design/icons';
+import { ApiOutlined, MessageOutlined, MailOutlined, SettingOutlined, KeyOutlined, BankOutlined, LockOutlined } from '@ant-design/icons';
 import { Alert, Button, Space, Tabs, Typography } from 'antd';
 import { Component, Suspense, lazy, useMemo, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -77,7 +77,22 @@ export function SettingsPage() {
 
   const tabItems = useMemo(
     () => [
-      { key: 'mcp', label: '外部工具连接', children: <TabErrorBoundary><Suspense fallback={<div>加载中...</div>}><McpSettingsPanel /></Suspense></TabErrorBoundary> },
+      {
+        key: 'mcp',
+        label: (
+          <Space>
+            <ApiOutlined />
+            <span>外部工具连接</span>
+          </Space>
+        ),
+        children: (
+          <TabErrorBoundary>
+            <Suspense fallback={<div style={{ minHeight: 300, display: 'grid', placeItems: 'center' }}>加载中...</div>}>
+              <McpSettingsPanel />
+            </Suspense>
+          </TabErrorBoundary>
+        ),
+      },
       {
         key: 'personal',
         label: (
