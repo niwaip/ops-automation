@@ -75,4 +75,7 @@ export class McpIntegrationController {
   @Post('invocations/:id/confirm') async confirm(@Req() req: any, @Param('id') id: string) {
     return this.invocations.confirm(await this.access.actor(req), id);
   }
+  @Post('invocations/:id/cancel') async cancel(@Req() req: any, @Param('id') id: string) {
+    return this.invocations.cancel(await this.access.actor(req), id);
+  }
 }

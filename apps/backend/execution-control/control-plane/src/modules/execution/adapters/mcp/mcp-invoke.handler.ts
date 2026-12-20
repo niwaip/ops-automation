@@ -20,9 +20,9 @@ export const executeMcpTool: BuiltinHandlerFn = async (request, idempotencyKey) 
     return { success: data.status === 'completed', output: data,
       status: data.status === 'completed' ? 'completed' : data.status === 'awaiting_confirmation' ? 'blocked' : data.status === 'outcome_unknown' ? 'unknown' : 'failed',
       requiresTakeover: data.status === 'awaiting_confirmation',
-      takeoverReason: data.status === 'awaiting_confirmation' ? '在设置 → 外部工具连接确认写入后，续接本执行' : undefined,
+      takeoverReason: data.status === 'awaiting_confirmation' ? '在工作台 GTD 收集箱「待介入」确认写入后，续接本执行' : undefined,
       errorCode: data.status === 'completed' ? undefined : `MCP_${String(data.status).toUpperCase()}`,
-      errorMessage: data.status === 'awaiting_confirmation' ? '请在外部工具连接页确认本次写入，再续接执行' : undefined };
+      errorMessage: data.status === 'awaiting_confirmation' ? '请在工作台 GTD 收集箱「待介入」中确认本次写入，再续接执行' : undefined };
   } catch (error: any) {
     if (error.response?.status === 401) return { success: false, status: 'blocked', requiresTakeover: true,
       errorCode: 'MCP_NEEDS_AUTHORIZATION', errorMessage: '请在设置 → 外部工具连接中设置本人账号，完成后续接执行' };

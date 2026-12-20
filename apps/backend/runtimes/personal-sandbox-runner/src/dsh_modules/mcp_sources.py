@@ -10,7 +10,7 @@ def finalize_mcp_sources(text, evidence, selected=False, prompt="", stop_reason=
     successful = [e for e in evidence if getattr(e, 'is_success', False)
                   and (getattr(e, 'provenance', None) or {}).get('tool') == 'call_external_tool']
     if selected and any((getattr(e, 'provenance', None) or {}).get('mcp_status') == 'awaiting_confirmation' for e in evidence):
-        return '该外部操作尚未执行，请到设置 → 外部工具连接核对待确认参数并确认。'
+        return '该外部操作尚未执行，请到工作台 GTD 收集箱「待介入」核对待确认参数并确认。'
     if selected and not successful:
         failures = [e for e in evidence if getattr(e, 'is_error', False)
                     and (getattr(e, 'provenance', None) or {}).get('tool') in {'call_external_tool', 'list_external_tools'}]

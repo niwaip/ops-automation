@@ -21,6 +21,8 @@ import { workbenchTodoApi } from "@/api/workbenchTodo";
 import { executionApi } from "@/api/execution";
 import { useChatStore } from "../../chat";
 import { formatMonthDayTime } from "../../../shared/utils/dateText";
+import type { PendingMcpConfirmation } from "../hooks/usePendingMcpConfirmations";
+import { McpPendingInterventionList } from "./McpPendingInterventionList";
 import styles from "../pages/DashboardPage.module.css";
 import inboxStyles from "./InboxList.module.css";
 
@@ -34,6 +36,12 @@ const WORKBENCH_EXECUTION_TAG_COLORS: Partial<Record<ExecutionStatus, string>> =
 
 export interface InterventionListProps {
   priorityItems: ExecutionDto[];
+  pendingMcpItems?: PendingMcpConfirmation[];
+  isPendingMcpError?: boolean;
+  busyMcpId?: string | null;
+  onConfirmMcp?: (invocationId: string) => void;
+  onCancelMcp?: (invocationId: string) => void;
+  onRetryMcp?: () => void;
   onOpenExecution?: (executionId: string) => void;
   onIgnorePriorityItem?: (executionId: string) => void;
   onIgnoreAllPriorityItems?: () => void;
@@ -46,6 +54,12 @@ export interface InterventionListProps {
 
 export function InterventionList({
   priorityItems,
+  pendingMcpItems = [],
+  isPendingMcpError = false,
+  busyMcpId,
+  onConfirmMcp,
+  onCancelMcp,
+  onRetryMcp,
   onOpenExecution,
   onIgnorePriorityItem,
   onIgnoreAllPriorityItems,
@@ -154,7 +168,9 @@ export function InterventionList({
     }
   };
 
-  if (priorityItems.length === 0) {
+  const totalCount = priorityItems.length + pendingMcpItems.length;
+
+  if (totalCount === 0 && !isPendingMcpError) {
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -170,11 +186,16 @@ export function InterventionList({
         <Space size={6} align="center">
           <ExclamationCircleOutlined style={{ color: "#faad14" }} />
           <span>
-            发现 <strong>{priorityItems.length}</strong> 项需人工介入或失败的任务单
+            发现 <strong>{totalCount}</strong> 项待处理事项
+            {pendingMcpItems.length > 0 && priorityItems.length > 0
+              ? `（含 ${pendingMcpItems.length} 项外部操作待确认）`
+              : pendingMcpItems.length > 0
+              ? "（外部操作待确认）"
+              : "（需人工介入或失败的任务单）"}
           </span>
         </Space>
         <Space size={8}>
-          {onIgnoreAllPriorityItems ? (
+          {onIgnoreAllPriorityItems && priorityItems.length > 0 ? (
             <Button
               type="link"
               size="small"
@@ -184,7 +205,7 @@ export function InterventionList({
               全部已阅
             </Button>
           ) : null}
-          {onViewAllExecutions ? (
+          {onViewAllExecutions && priorityItems.length > 0 ? (
             <Button
               type="link"
               size="small"
@@ -197,7 +218,18 @@ export function InterventionList({
         </Space>
       </div>
 
+      {/* 待确认的外部 MCP 操作 */}
+      <McpPendingInterventionList
+        items={pendingMcpItems}
+        isError={isPendingMcpError}
+        busyId={busyMcpId}
+        onConfirm={onConfirmMcp}
+        onCancel={onCancelMcp}
+        onRetry={onRetryMcp}
+      />
+
       {/* 待介入任务列表 */}
+      {priorityItems.length > 0 && (
       <List
         dataSource={priorityItems}
         renderItem={(item) => {
@@ -372,6 +404,7 @@ export function InterventionList({
           );
         }}
       />
+      )}
     </div>
   );
 }
