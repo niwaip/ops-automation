@@ -395,7 +395,7 @@ describe('ExecutionReconcileService', () => {
       },
       {
         action: 'fill',
-        locator: { strategy: 'selector' as const, value: 'input[type="password"]' },
+        locator: { strategy: 'css' as const, value: 'input[type="password"]' },
         params: { value: 'SuperSecret!' },
         source: 'manual_takeover' as const,
       },
@@ -421,6 +421,6 @@ describe('ExecutionReconcileService', () => {
     expect(prompt).toContain('[REDACTED_SENSITIVE_ACTION]');
     expect(prompt).toContain('alice');
     // Original patchSteps must remain unmutated for replay
-    expect(patchSteps[0].params.value).toBe('654321');
+    expect(patchSteps[0]?.params.value).toBe('654321');
   });
 });

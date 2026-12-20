@@ -10,7 +10,7 @@ describe('bounded sandbox fallback', () => {
     const service = {listActiveModelsForRouting:()=>models,getClient:(id:string)=>clients[id]};
     const policy = new SandboxFallbackPolicy();
     expect(policy.select(service,false,{}).map(c=>c.id)).toEqual(['one','two']);
-    policy.failed(clients.one,{status:401});
+    policy.failed(clients.one!, { status: 401 });
     expect(policy.select(service,false,{}).map(c=>c.id)).toEqual(['two','three']);
   });
 

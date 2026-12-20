@@ -746,7 +746,7 @@ export class RecorderTemplateExportService {
   }
 
   private buildOptionalManualInterventionPlan(
-    item: Pick<RecorderManualInterventionRecord, 'label' | 'signal'>
+    item: Pick<RecorderManualInterventionRecord, 'label' | 'signal' | 'behavior'>
   ): OptionalManualInterventionPlan | null {
     return buildOptionalManualInterventionPlan(item);
   }

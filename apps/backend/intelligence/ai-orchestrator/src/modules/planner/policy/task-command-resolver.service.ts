@@ -19,7 +19,7 @@ export class TaskCommandResolverService {
   matchRecipe(
     userRequest: string,
     policy: EffectiveTaskPolicySnapshot | undefined,
-    context?: { hasPreviousResult?: boolean }
+    context?: { hasPreviousResult?: boolean; hasNewAttachment?: boolean }
   ): MatchedRecipe | null {
     if (!policy || !userRequest?.trim()) return null;
     const commands = this.resolveCommands(userRequest, policy);
