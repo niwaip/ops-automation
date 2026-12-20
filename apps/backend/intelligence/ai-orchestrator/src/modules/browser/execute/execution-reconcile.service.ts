@@ -111,14 +111,102 @@ export class ExecutionReconcileService {
       `sessionId: ${input.sessionId}`,
       `backend: ${input.backend || 'cli'}`,
       `failedStepId: ${input.failedStepId || ''}`,
-      `failedCommand: ${JSON.stringify(input.failedCommand || null)}`,
-      `originalCommands: ${JSON.stringify(input.originalCommands || [])}`,
-      `patchSteps: ${JSON.stringify(input.patchSteps || [])}`,
+      `failedCommand: ${JSON.stringify(this.redactSensitiveCommandForPrompt(input.failedCommand) || null)}`,
+      `originalCommands: ${JSON.stringify((input.originalCommands || []).map((cmd) => this.redactSensitiveCommandForPrompt(cmd)))}`,
+      `patchSteps: ${JSON.stringify((input.patchSteps || []).map((step) => this.redactSensitivePatchStepForPrompt(step)))}`,
       `observation: ${JSON.stringify(input.observation || {})}`,
       '',
       '输出格式：',
       '{"strategy":"replace_failed_step","explanation":"...","confidence":0.8}',
     ].join('\n');
+  }
+
+  private isSensitiveFieldHint(text: string): boolean {
+    return /(passw(or)?d|passwd|pwd|otp|mfa|totp|2fa|verification.?code|auth.?code|security.?code|secret|token|pin\b|密码|パスワード|验证码|認証コード|二要素|双因素|多因素)/i.test(
+      text
+    );
+  }
+
+  private redactSensitiveParams(
+    params: Record<string, unknown> | undefined,
+    contextHint: string
+  ): Record<string, unknown> | undefined {
+    if (!params) {
+      return params;
+    }
+    const result: Record<string, unknown> = { ...params };
+    const sensitiveByContext = this.isSensitiveFieldHint(contextHint);
+    for (const [key, value] of Object.entries(result)) {
+      if (typeof value !== 'string' || !value) {
+        continue;
+      }
+      if (
+        (key === 'value' || key === 'text') &&
+        (sensitiveByContext || this.isSensitiveFieldHint(key))
+      ) {
+        result[key] = '[REDACTED]';
+      } else if (/(password|passwd|pwd|otp|mfa|secret|token|apiKey|api_key)/i.test(key)) {
+        result[key] = '[REDACTED]';
+      }
+    }
+    return result;
+  }
+
+  private redactSensitivePatchStepForPrompt(step: BrowserActionStep): BrowserActionStep {
+    const contextHint = [
+      step.action,
+      step.locator?.value,
+      step.locator?.name,
+      typeof step.params?.selector === 'string' ? step.params.selector : '',
+      typeof step.params?.target === 'string' ? step.params.target : '',
+      typeof step.params?.label === 'string' ? step.params.label : '',
+      typeof step.params?.placeholder === 'string' ? step.params.placeholder : '',
+      step.scriptFragment,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const isSensitiveInput =
+      (step.action === 'fill' || step.action === 'type' || step.action === 'type_text') &&
+      this.isSensitiveFieldHint(contextHint);
+    return {
+      ...step,
+      ...(step.params
+        ? {
+            params: this.redactSensitiveParams(
+              step.params,
+              isSensitiveInput ? 'password' : contextHint
+            ),
+          }
+        : {}),
+      ...(step.scriptFragment && isSensitiveInput
+        ? { scriptFragment: '[REDACTED_SENSITIVE_ACTION]' }
+        : {}),
+    };
+  }
+
+  private redactSensitiveCommandForPrompt<T extends BrowserCommand | undefined>(command: T): T {
+    if (!command) {
+      return command;
+    }
+    const contextHint = [
+      command.tool,
+      command.description,
+      command.locator?.value,
+      command.locator?.name,
+      typeof command.params?.selector === 'string' ? command.params.selector : '',
+      typeof command.params?.target === 'string' ? command.params.target : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const isSensitiveInput =
+      (command.tool === 'fill' || command.tool === 'type' || command.tool === 'type_text') &&
+      this.isSensitiveFieldHint(contextHint);
+    return {
+      ...command,
+      params:
+        this.redactSensitiveParams(command.params, isSensitiveInput ? 'password' : contextHint) ||
+        command.params,
+    } as T;
   }
 
   mergeManualPatchSteps(

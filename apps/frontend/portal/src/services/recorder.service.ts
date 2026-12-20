@@ -162,20 +162,32 @@ export interface ReconcileAfterTakeoverResponse {
   resumeCommands: RecorderTakeoverCommand[];
 }
 
+export interface TakeoverGateVerification {
+  selector?: string;
+  method?: 'innerText' | 'textContent' | 'value' | 'attribute' | 'visible';
+  attribute?: string;
+  expectedValue?: string;
+  pattern?: string;
+  force?: boolean;
+}
+
 export interface ResumeAfterTakeoverRequest {
   runtimeSessionId: string;
   backend: RecorderTakeoverBackend;
   takeoverSessionId?: string;
   strategy?: ReconcileAfterTakeoverResponse['strategy'];
   resumeCommands: RecorderTakeoverCommand[];
+  verifyCleared?: TakeoverGateVerification;
 }
 
 export interface ResumeAfterTakeoverResponse {
   success: boolean;
   runtimeSessionId: string;
-  status: 'resuming' | 'completed' | 'error';
+  status: 'resuming' | 'completed' | 'error' | 'gate_still_active';
   results: Array<Record<string, unknown>>;
   generatedSteps?: Array<Record<string, unknown>>;
+  gateActive?: boolean;
+  gateMessage?: string;
 }
 
 const WS_URL = runtimeConfig.recorderWsUrl || 'ws://localhost:3004';

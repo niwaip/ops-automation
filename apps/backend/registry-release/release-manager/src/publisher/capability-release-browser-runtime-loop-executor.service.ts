@@ -80,6 +80,13 @@ export class CapabilityReleaseBrowserRuntimeLoopExecutorService {
           )
         : 1;
 
+      let cachedBeforeStop:
+        | {
+            rawValue?: unknown;
+            normalizedValue?: string;
+          }
+        | undefined;
+
       for (let iteration = startIteration; iteration <= loopPlan.maxIterations; iteration += 1) {
         state.runtimeEvidence.currentLoopIteration = iteration;
 
@@ -87,7 +94,10 @@ export class CapabilityReleaseBrowserRuntimeLoopExecutorService {
         let beforeSignature: string | undefined;
 
         if (!isResumedCurrentIteration) {
-          const beforeStop = await this.readLoopStopSignal(context, iteration, 'before', state);
+          const beforeStop = cachedBeforeStop
+            ? { failure: null, ...cachedBeforeStop }
+            : await this.readLoopStopSignal(context, iteration, 'before', state);
+          cachedBeforeStop = undefined;
           if (beforeStop.failure) {
             return beforeStop.failure;
           }
@@ -137,6 +147,11 @@ export class CapabilityReleaseBrowserRuntimeLoopExecutorService {
           state.logs.push(`[BrowserRuntime][Loop ${iteration}] 已达到终止条件`);
           break;
         }
+        // Reuse this iteration's post-check as the next iteration's pre-check (cuts I/O in half)
+        cachedBeforeStop = {
+          rawValue: afterStop.rawValue,
+          normalizedValue: afterStop.normalizedValue,
+        };
 
         if (beforeSignature !== undefined && beforeSignature === afterStop.normalizedValue) {
           const message = `循环第 ${iteration} 轮执行后页面状态无进展`;
@@ -284,13 +299,22 @@ export class CapabilityReleaseBrowserRuntimeLoopExecutorService {
       };
     }
 
+    const textValue =
+      loopPlan.stopWhen.read.type === 'page_signal'
+        ? undefined
+        : this.capabilityReleaseBrowserRuntimeSupportService.extractBrowserStepText(result.output);
     const rawValue =
       loopPlan.stopWhen.read.type === 'page_signal'
         ? this.capabilityReleaseBrowserRuntimeSupportService.extractLoopPageSignalValue(
             result.output,
             loopPlan.stopWhen.read.key
           )
-        : this.capabilityReleaseBrowserRuntimeSupportService.extractBrowserStepText(result.output);
+        : loopPlan.stopWhen.read.type === 'count'
+          ? (() => {
+              const parsed = Number((textValue || '').trim());
+              return Number.isFinite(parsed) ? parsed : 0;
+            })()
+          : textValue;
     const normalizedValue =
       typeof rawValue === 'string' ? rawValue : JSON.stringify(rawValue ?? null);
     this.browserRuntimeStepResultStateService.recordWorkerResult({

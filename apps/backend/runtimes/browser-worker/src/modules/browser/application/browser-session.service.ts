@@ -8,9 +8,11 @@ import {
 import {
   BrowserExecutionAdapter,
   BrowserExecutionBackend,
+  resolveDefaultBrowserBackend,
 } from '../adapters/browser-execution.adapter';
 import { ChromeDevtoolsCliAdapter } from '../adapters/chrome-devtools-cli.adapter';
 import { PlaywrightCliAdapter } from '../adapters/playwright-cli.adapter';
+import { PlaywrightSdkAdapter } from '../adapters/playwright-sdk';
 import { BrowserSessionRegistry } from '../infrastructure/browser-session.registry';
 import { WorkerService } from '../../worker/worker.service';
 import {
@@ -28,10 +30,12 @@ export class BrowserSessionService {
     private readonly workerService: WorkerService,
     private readonly sessionRegistry: BrowserSessionRegistry,
     private readonly playwrightCliAdapter: PlaywrightCliAdapter,
-    private readonly chromeDevtoolsCliAdapter: ChromeDevtoolsCliAdapter
+    private readonly chromeDevtoolsCliAdapter: ChromeDevtoolsCliAdapter,
+    private readonly playwrightSdkAdapter: PlaywrightSdkAdapter
   ) {
     this.adapters = new Map<BrowserExecutionBackend, BrowserExecutionAdapter>([
       ['cli', this.playwrightCliAdapter],
+      ['playwright-sdk', this.playwrightSdkAdapter],
       ['chrome-devtools', this.chromeDevtoolsCliAdapter],
     ]);
   }
@@ -42,7 +46,7 @@ export class BrowserSessionService {
     initialUrl?: string;
     sessionPreferences?: BrowserSessionPreferences;
   }): Promise<{ success: boolean; message: string; endpoints?: BrowserEndpoints }> {
-    const backend = options?.backend || 'cli';
+    const backend = options?.backend || resolveDefaultBrowserBackend();
     this.logger.log(`Initializing browser using backend: ${backend}`);
 
     const result = await this.getAdapter(backend).initBrowser({
@@ -77,7 +81,7 @@ export class BrowserSessionService {
     backend?: BrowserExecutionBackend;
     runtimeSessionId?: string;
   }): Promise<void> {
-    const backend = options?.backend || 'cli';
+    const backend = options?.backend || resolveDefaultBrowserBackend();
     // v4.1 P0: clean up recorder state files before tearing down the session.
     // Filesystem-level cleanup is independent of session teardown — runs even if reset throws.
     if (options?.runtimeSessionId) {
@@ -182,7 +186,7 @@ export class BrowserSessionService {
   }
 
   private normalizeBackend(backend?: BrowserExecutionBackendDto): BrowserExecutionBackend {
-    return (backend || BrowserExecutionBackendDto.CLI) as BrowserExecutionBackend;
+    return (backend || resolveDefaultBrowserBackend()) as BrowserExecutionBackend;
   }
 
   private getAdapter(backend: BrowserExecutionBackend): BrowserExecutionAdapter {

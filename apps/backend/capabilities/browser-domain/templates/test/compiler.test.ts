@@ -141,6 +141,95 @@ describe('PlaywrightCompiler', () => {
         'No valid actions found in script'
       );
     });
+
+    it('should preserve exact source order across interleaved Playwright actions', () => {
+      const script = `
+        // @template-name: ERP Approval Flow
+        await page.goto('https://erp.example.com/login');
+        await page.fill('#username', '{{username}}');
+        await page.click('button[type="submit"]');
+        await page.waitForSelector('.dashboard');
+        await page.selectOption('#department', 'sales');
+        await page.getByRole('button', { name: 'Approve' }).click();
+        await page.waitForTimeout(500);
+        await expect(page.getByText('Approved')).toBeVisible();
+        await page.screenshot();
+      `;
+
+      const result = compiler.compile(script, 'test-user');
+
+      expect(result.template.steps.map((s) => s.action)).toEqual([
+        'navigate',
+        'fill',
+        'click',
+        'wait',
+        'select',
+        'click',
+        'wait',
+        'assert',
+        'screenshot',
+      ]);
+      expect(result.template.steps.map((s) => s.step_id)).toEqual([
+        'step_1',
+        'step_2',
+        'step_3',
+        'step_4',
+        'step_5',
+        'step_6',
+        'step_7',
+        'step_8',
+        'step_9',
+      ]);
+      expect(result.template.steps[7]?.assertions).toEqual([
+        {
+          type: 'visible',
+          expected: true,
+          locator: { type: 'text', value: 'Approved' },
+        },
+      ]);
+      expect(result.executionPlan.executionPlanVersion).toBe('browser-recording-ir/v1');
+      expect(result.executionPlan.commands.map((cmd) => cmd.tool)).toEqual(
+        result.template.steps.map((s) => s.action)
+      );
+      expect(result.executionPlan.commands.map((cmd) => cmd.stepId)).toEqual(
+        result.template.steps.map((s) => s.step_id)
+      );
+    });
+
+    it('should emit structured warnings for unsupported page statements instead of silently dropping them', () => {
+      const script = `
+        await page.goto('https://example.com');
+        await page.customUnsupportedOp('foo');
+        await page.getByTestId('submit-btn').click();
+      `;
+
+      const result = compiler.compile(script, 'test-user');
+
+      expect(result.template.steps.map((s) => s.action)).toEqual(['navigate', 'click']);
+      expect(result.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            severity: 'warning',
+            code: 'UNSUPPORTED_PAGE_METHOD',
+            line: 3,
+          }),
+        ])
+      );
+      expect(result.validation.warnings.some((w) => w.includes('customUnsupportedOp'))).toBe(true);
+    });
+
+    it('should report syntax diagnostics for unterminated strings and fix data-testid= prefix stripping', () => {
+      const locator = compiler.parseLocatorString('data-testid=approve-btn');
+      expect(locator).toEqual({ type: 'test-id', value: 'approve-btn' });
+
+      const script = `
+        await page.goto('https://example.com');
+        await page.fill('#note', 'unterminated);
+      `;
+      const result = compiler.compile(script, 'test-user');
+      expect(result.validation.valid).toBe(false);
+      expect(result.diagnostics.some((d) => d.code === 'UNTERMINATED_STRING')).toBe(true);
+    });
   });
 });
 

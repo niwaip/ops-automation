@@ -229,6 +229,20 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const requestedHostPorts = await this.allocateRequestedHostPorts();
+      const memLimitMb = Number(process.env.SESSION_BROWSER_MEM_LIMIT_MB || '1536');
+      const shmSizeMb = Number(process.env.SESSION_BROWSER_SHM_SIZE_MB || '512');
+      const rendererLimit = process.env.CHROME_RENDERER_LIMIT || '2';
+      const hostProjectRoot = process.env.HOST_PROJECT_ROOT?.trim();
+      const scriptBinds = hostProjectRoot
+        ? [
+            `${hostProjectRoot}/docker/browser-chrome/scripts/entrypoint.sh:/entrypoint.sh:ro`,
+            `${hostProjectRoot}/docker/browser-chrome/scripts/start-recorder.sh:/start-recorder.sh:ro`,
+            `${hostProjectRoot}/docker/browser-chrome/scripts/healthcheck.sh:/healthcheck.sh:ro`,
+            `${hostProjectRoot}/docker/browser-chrome/scripts/codegen-api.py:/scripts/codegen-api.py:ro`,
+            `${hostProjectRoot}/docker/browser-chrome/scripts/codegen_runtime.py:/scripts/codegen_runtime.py:ro`,
+            `${hostProjectRoot}/docker/browser-chrome/scripts/codegen_ai_control.py:/scripts/codegen_ai_control.py:ro`,
+          ]
+        : [];
       const containerCreateOptions: any = {
         Image: this.sessionBrowserImage,
         name: containerName,
@@ -244,6 +258,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
           `SESSION_MODE=${mode}`,
           `HEADLESS=${headless ? 'true' : 'false'}`,
           `ENABLE_CODEGEN=${effectiveEnableCodegen ? 'true' : 'false'}`,
+          `CHROME_RENDERER_LIMIT=${rendererLimit}`,
           `CHROME_PROFILE_PATH=${profilePath}`,
           `VNC_PASSWORD=${this.vncPassword}`,
         ],
@@ -253,6 +268,16 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
         },
         HostConfig: {
           AutoRemove: true,
+          Init: true,
+          Memory:
+            Number.isFinite(memLimitMb) && memLimitMb > 0
+              ? Math.floor(memLimitMb) * 1024 * 1024
+              : 1536 * 1024 * 1024,
+          ShmSize:
+            Number.isFinite(shmSizeMb) && shmSizeMb > 0
+              ? Math.floor(shmSizeMb) * 1024 * 1024
+              : 512 * 1024 * 1024,
+          ...(scriptBinds.length > 0 ? { Binds: scriptBinds } : {}),
           PortBindings: {
             [`${this.novncPort}/tcp`]: [
               { HostIp: this.novncBindIp, HostPort: requestedHostPorts.novncHostPort },

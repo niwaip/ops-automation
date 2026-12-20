@@ -11,7 +11,19 @@ import {
 } from '../../../dto/worker.dto';
 import { BrowserRuntimeLocator } from '../domain/browser-step.types';
 
-export type BrowserExecutionBackend = 'cli' | 'chrome-devtools' | 'mcp';
+export type BrowserExecutionBackend = 'cli' | 'chrome-devtools' | 'mcp' | 'playwright-sdk';
+
+export function resolveDefaultBrowserBackend(): BrowserExecutionBackend {
+  const configured = process.env.BROWSER_DEFAULT_BACKEND?.trim();
+  if (
+    configured === 'playwright-sdk' ||
+    configured === 'chrome-devtools' ||
+    configured === 'cli'
+  ) {
+    return configured;
+  }
+  return 'playwright-sdk';
+}
 
 export interface MCPCommand {
   tool: string;
@@ -57,11 +69,12 @@ export interface BrowserExecutionAdapter {
     options?: BrowserExecutionOptions
   ): Promise<{ success: boolean; results: any[]; message?: string }>;
   resetBrowser(options?: BrowserExecutionOptions): Promise<void>;
-  executeStep(dto: ExecuteStepDto): Promise<ExecuteStepResultDto>;
+  executeStep(dto: ExecuteStepDto, signal?: AbortSignal): Promise<ExecuteStepResultDto>;
   inspectState(dto: InspectBrowserStateDto): Promise<BrowserPageStateDto>;
   assertState(dto: AssertBrowserStateDto): Promise<BrowserPageAssertionResultDto>;
   freeze(dto: FreezeBrowserSessionDto): Promise<BrowserControlStateDto>;
   resume(dto: ResumeBrowserSessionDto): Promise<BrowserControlStateDto>;
+  cancel?(runtimeSessionId: string, reason?: string): Promise<void>;
   generateLocator?(
     targetRef: string,
     options?: BrowserExecutionOptions

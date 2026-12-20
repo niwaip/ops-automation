@@ -142,6 +142,7 @@ const AIControls: React.FC<AIControlsProps> = ({
     markTakeoverRequired,
     handleStartTakeover,
     handleStopTakeover,
+    handleRetryReconcile,
     handleResumeAfterTakeover,
   } = useRecorderTakeover({
     executionBackend,
@@ -1052,6 +1053,7 @@ const AIControls: React.FC<AIControlsProps> = ({
             isDarkTheme={isDarkTheme}
             onStartTakeover={handleStartTakeover}
             onStopTakeover={handleStopTakeover}
+            onRetryReconcile={handleRetryReconcile}
             onResumeAfterTakeover={handleResumeAfterTakeover}
             onResetTakeover={resetTakeoverState}
             predefinedCommands={predefinedCommands}

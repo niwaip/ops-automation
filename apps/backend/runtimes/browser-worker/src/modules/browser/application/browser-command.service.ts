@@ -14,9 +14,11 @@ import {
   BrowserExecutionAdapter,
   BrowserExecutionBackend,
   MCPCommand,
+  resolveDefaultBrowserBackend,
 } from '../adapters/browser-execution.adapter';
 import { ChromeDevtoolsCliAdapter } from '../adapters/chrome-devtools-cli.adapter';
 import { PlaywrightCliAdapter } from '../adapters/playwright-cli.adapter';
+import { PlaywrightSdkAdapter } from '../adapters/playwright-sdk';
 import { BrowserActionStep } from '../domain/browser-step.types';
 import { BrowserStepService } from './browser-step.service';
 
@@ -27,10 +29,12 @@ export class BrowserCommandService {
   constructor(
     private readonly playwrightCliAdapter: PlaywrightCliAdapter,
     private readonly chromeDevtoolsCliAdapter: ChromeDevtoolsCliAdapter,
-    private readonly browserStepService: BrowserStepService
+    private readonly browserStepService: BrowserStepService,
+    private readonly playwrightSdkAdapter: PlaywrightSdkAdapter
   ) {
     this.adapters = new Map<BrowserExecutionBackend, BrowserExecutionAdapter>([
       ['cli', this.playwrightCliAdapter],
+      ['playwright-sdk', this.playwrightSdkAdapter],
       ['chrome-devtools', this.chromeDevtoolsCliAdapter],
     ]);
   }
@@ -44,7 +48,7 @@ export class BrowserCommandService {
       includeSteps?: boolean;
     }
   ): Promise<{ success: boolean; results: any[]; message?: string; steps?: BrowserActionStep[] }> {
-    const backend = options?.backend || 'cli';
+    const backend = options?.backend || resolveDefaultBrowserBackend();
     const adapter = this.getAdapter(backend);
     const adapterOptions = {
       runtimeSessionId: options?.runtimeSessionId,
@@ -68,24 +72,48 @@ export class BrowserCommandService {
     };
   }
 
-  async executeStep(dto: ExecuteStepDto): Promise<ExecuteStepResultDto> {
-    return this.getAdapter((dto.backend || 'cli') as BrowserExecutionBackend).executeStep(dto);
+  async executeStep(dto: ExecuteStepDto, signal?: AbortSignal): Promise<ExecuteStepResultDto> {
+    return this.getAdapter(
+      (dto.backend || resolveDefaultBrowserBackend()) as BrowserExecutionBackend
+    ).executeStep(dto, signal);
+  }
+
+  async cancel(
+    runtimeSessionId: string,
+    backend?: BrowserExecutionBackend,
+    reason?: string
+  ): Promise<void> {
+    const targetBackend = backend || resolveDefaultBrowserBackend();
+    const adapter = this.getAdapter(targetBackend);
+    if (adapter.cancel) {
+      await adapter.cancel(runtimeSessionId, reason);
+      return;
+    }
+    await adapter.resetBrowser({ runtimeSessionId });
   }
 
   async inspectState(dto: InspectBrowserStateDto): Promise<BrowserPageStateDto> {
-    return this.getAdapter((dto.backend || 'cli') as BrowserExecutionBackend).inspectState(dto);
+    return this.getAdapter(
+      (dto.backend || resolveDefaultBrowserBackend()) as BrowserExecutionBackend
+    ).inspectState(dto);
   }
 
   async assertState(dto: AssertBrowserStateDto): Promise<BrowserPageAssertionResultDto> {
-    return this.getAdapter((dto.backend || 'cli') as BrowserExecutionBackend).assertState(dto);
+    return this.getAdapter(
+      (dto.backend || resolveDefaultBrowserBackend()) as BrowserExecutionBackend
+    ).assertState(dto);
   }
 
   async freeze(dto: FreezeBrowserSessionDto): Promise<BrowserControlStateDto> {
-    return this.getAdapter((dto.backend || 'cli') as BrowserExecutionBackend).freeze(dto);
+    return this.getAdapter(
+      (dto.backend || resolveDefaultBrowserBackend()) as BrowserExecutionBackend
+    ).freeze(dto);
   }
 
   async resume(dto: ResumeBrowserSessionDto): Promise<BrowserControlStateDto> {
-    return this.getAdapter((dto.backend || 'cli') as BrowserExecutionBackend).resume(dto);
+    return this.getAdapter(
+      (dto.backend || resolveDefaultBrowserBackend()) as BrowserExecutionBackend
+    ).resume(dto);
   }
 
   getAdapters(): BrowserExecutionAdapter[] {

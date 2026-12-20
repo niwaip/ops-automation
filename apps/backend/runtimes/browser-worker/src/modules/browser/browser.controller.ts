@@ -99,8 +99,43 @@ export class BrowserController {
   @ApiOperation({ summary: 'Execute a standardized step' })
   @ApiResponse({ status: 200, type: ExecuteStepResultDto, description: 'Step execution result' })
   @ApiResponse({ status: 400, description: 'Browser not initialized' })
-  async executeStep(@Body() dto: ExecuteStepDto): Promise<ExecuteStepResultDto> {
-    return this.browserService.executeStep(dto);
+  async executeStep(
+    @Body() dto: ExecuteStepDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response
+  ): Promise<ExecuteStepResultDto> {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    req.on('close', onClose);
+    try {
+      return await this.browserService.executeStep(dto, controller.signal);
+    } finally {
+      req.removeListener('close', onClose);
+    }
+  }
+
+  @Post('cancel')
+  @ApiOperation({ summary: 'Cancel active browser step execution and release session resources' })
+  async cancelExecution(
+    @Body()
+    body: {
+      runtimeSessionId: string;
+      backend?: BrowserExecutionBackendDto;
+      reason?: string;
+    }
+  ): Promise<{ cancelled: boolean; abortedRequests: number }> {
+    if (!body?.runtimeSessionId?.trim()) {
+      throw new BadRequestException('runtimeSessionId is required');
+    }
+    return this.browserService.cancelExecution({
+      runtimeSessionId: body.runtimeSessionId.trim(),
+      backend: body.backend,
+      reason: body.reason,
+    });
   }
 
   @Post('inspect-state')

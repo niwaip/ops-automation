@@ -365,6 +365,9 @@ export class RuntimeResultInterpreter {
         art.snapshot?.path ||
         art.artifactPath ||
         art.snapshotPath ||
+        art.metadata?.artifactPath ||
+        art.metadata?.snapshotPath ||
+        art.metadata?.path ||
         null;
       const artifactUrl =
         art.url ||

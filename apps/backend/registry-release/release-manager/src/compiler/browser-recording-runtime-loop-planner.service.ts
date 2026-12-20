@@ -147,6 +147,7 @@ export class BrowserRecordingRuntimeLoopPlannerService {
       target,
       args: {
         selector: locator.value,
+        ...(readType === 'count' ? { method: 'count' } : {}),
       },
       description: '读取循环终止信号',
     };

@@ -123,19 +123,15 @@ export class RecorderGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (!state) return;
 
     try {
-      // Get session before stopping (stopBrowser deletes the session)
-      const sessionBeforeStop = this.recorderService.getSession(client.id);
-
-      // Stop the browser and get the final script
-      await this.recorderService.stopBrowser(client.id);
+      // Stop the browser and capture the authoritative final script from /stop
+      const finalScript = await this.recorderService.stopBrowser(client.id);
 
       state.status = 'stopped';
 
-      // Use the script from session before it was deleted
-      if (sessionBeforeStop && sessionBeforeStop.script) {
-        state.script = sessionBeforeStop.script;
-        client.emit('SCRIPT_UPDATE', { script: sessionBeforeStop.script });
-        this.logger.log(`Sent final script: ${sessionBeforeStop.script.length} chars`);
+      if (finalScript) {
+        state.script = finalScript;
+        client.emit('SCRIPT_UPDATE', { script: finalScript });
+        this.logger.log(`Sent final script: ${finalScript.length} chars`);
       }
 
       client.emit('STATUS', { status: 'stopped' });

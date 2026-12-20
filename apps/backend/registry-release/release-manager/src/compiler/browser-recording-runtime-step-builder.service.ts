@@ -166,13 +166,20 @@ export class BrowserRecordingRuntimeStepBuilderService {
       if (!conditionFn) {
         throw new Error(`浏览器模板 branch 步骤缺少 condition_fn: ${stepId}`);
       }
+      const rawOnMatch = pickFirstNonEmptyString(branch.on_match);
+      const rawOnMismatch = pickFirstNonEmptyString(branch.on_mismatch);
       runtimeStep.branch = {
         conditionFn,
-        onMatch: pickFirstNonEmptyString(branch.on_match) === 'stop' ? 'stop' : 'continue',
-        onMismatch:
-          pickFirstNonEmptyString(branch.on_mismatch) === 'stop'
+        onMatch:
+          rawOnMatch === 'stop'
             ? 'stop'
-            : pickFirstNonEmptyString(branch.on_mismatch) === 'continue'
+            : rawOnMatch === 'takeover'
+              ? 'takeover'
+              : 'continue',
+        onMismatch:
+          rawOnMismatch === 'stop'
+            ? 'stop'
+            : rawOnMismatch === 'continue'
               ? 'continue'
               : 'takeover',
         ...(pickFirstNonEmptyString(branch.takeover_reason)

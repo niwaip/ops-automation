@@ -80,46 +80,76 @@ export interface CreateSemanticRuleErrorLogPayload {
 @Injectable()
 export class BrowserSemanticsClient {
   private readonly logger = new Logger(BrowserSemanticsClient.name);
+  private unreachableUntil = 0;
+  private readonly unreachableBackoffMs = 60_000;
 
   private getBaseUrl(): string {
     return getBrowserSemanticsServiceUrl();
   }
 
+  private isUnreachable(): boolean {
+    return Date.now() < this.unreachableUntil;
+  }
+
+  private markUnreachable(error: unknown, context: string): void {
+    const message = error instanceof Error ? error.message : String(error);
+    const shouldBackoff = /ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT/i.test(message);
+    if (shouldBackoff) {
+      if (!this.isUnreachable()) {
+        this.logger.warn(
+          `${context}: ${message} (backing off browser-semantics calls for ${this.unreachableBackoffMs / 1000}s)`
+        );
+      }
+      this.unreachableUntil = Date.now() + this.unreachableBackoffMs;
+      return;
+    }
+    this.logger.warn(`${context}: ${message}`);
+  }
+
   async resolveRuntimeRuleSet(
     query: ResolveRuntimeSemanticRuleSetQuery
   ): Promise<RuntimeResolvedSemanticRuleSet | null> {
+    if (this.isUnreachable()) {
+      return null;
+    }
     try {
       const response = await axios.get<RuntimeResolvedSemanticRuleSet | null>(
         `${this.getBaseUrl()}/runtime/semantic-rules/resolve`,
         { params: query, timeout: 2000 }
       );
+      this.unreachableUntil = 0;
       return response.data;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Failed to resolve runtime semantic rules: ${message}`);
+      this.markUnreachable(error, 'Failed to resolve runtime semantic rules');
       return null;
     }
   }
 
   async createHitLog(payload: CreateSemanticRuleHitLogPayload): Promise<void> {
+    if (this.isUnreachable()) {
+      return;
+    }
     try {
       await axios.post(`${this.getBaseUrl()}/runtime/semantic-rules/hit-logs`, payload, {
         timeout: 2000,
       });
+      this.unreachableUntil = 0;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Failed to create semantic rule hit log: ${message}`);
+      this.markUnreachable(error, 'Failed to create semantic rule hit log');
     }
   }
 
   async createErrorLog(payload: CreateSemanticRuleErrorLogPayload): Promise<void> {
+    if (this.isUnreachable()) {
+      return;
+    }
     try {
       await axios.post(`${this.getBaseUrl()}/runtime/semantic-rules/error-logs`, payload, {
         timeout: 2000,
       });
+      this.unreachableUntil = 0;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Failed to create semantic rule error log: ${message}`);
+      this.markUnreachable(error, 'Failed to create semantic rule error log');
     }
   }
 }

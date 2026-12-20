@@ -188,6 +188,11 @@ export enum StepAction {
   TYPE_TEXT = 'type_text',
   GET_TEXT = 'get_text',
   READ_PAGE = 'read_page',
+  READ_VALUE = 'read_value',
+  SELECT = 'select',
+  CHECK = 'check',
+  PRESS = 'press',
+  ASSERT = 'assert',
   LIST_SEARCH_RESULTS = 'list_search_results',
   CLICK_RESULT = 'click_result',
   SWITCH_LATEST_TAB = 'switch_latest_tab',
@@ -199,6 +204,7 @@ export enum BrowserExecutionBackendDto {
   CLI = 'cli',
   CHROME_DEVTOOLS = 'chrome-devtools',
   MCP = 'mcp',
+  PLAYWRIGHT_SDK = 'playwright-sdk',
 }
 
 export class BrowserPageStateDto {
@@ -397,6 +403,57 @@ export class ExecuteStepDto {
     type: string;
     expected?: string;
   };
+
+  @ApiProperty({
+    description: 'Structured business post-assertions (DOM and network response checks)',
+    required: false,
+  })
+  @IsOptional()
+  postAssertions?: BrowserPostAssertionInput[];
+
+  @ApiProperty({
+    description: 'Per-step Playwright tracing policy',
+    required: false,
+  })
+  @IsOptional()
+  @IsObject()
+  tracing?: BrowserStepTracingConfig;
+
+  @ApiProperty({
+    description: 'Optional subflow provenance metadata forwarded from workflow codegen',
+    required: false,
+  })
+  @IsOptional()
+  @IsObject()
+  sourceSubflow?: Record<string, unknown>;
+}
+
+export interface BrowserPostAssertionInput {
+  type:
+    | 'dom_visible'
+    | 'dom_hidden'
+    | 'dom_text'
+    | 'dom_value'
+    | 'dom_count'
+    | 'url_contains'
+    | 'network_response';
+  selector?: string;
+  locator?: Record<string, unknown>;
+  expected?: unknown;
+  exact?: boolean;
+  urlPattern?: string;
+  method?: string;
+  expectedStatus?: number | number[];
+  jsonPath?: string;
+  expectedValue?: unknown;
+  timeoutMs?: number;
+  code?: string;
+}
+
+export interface BrowserStepTracingConfig {
+  mode?: 'off' | 'on' | 'on_failure';
+  screenshots?: boolean;
+  snapshots?: boolean;
 }
 
 export class ExecuteStepResultDto {

@@ -8,6 +8,7 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { apiClient } from '@/shared/api/http/client';
+import ManualInterventionModal from './ManualInterventionModal';
 
 type RecorderBackend = 'cli' | 'chrome-devtools';
 type LoopScope = 'current_list' | 'current_table' | 'current_cards';
@@ -88,9 +89,6 @@ const createDefaultLoopDraft = (currentPageUrl?: string): LoopDraft => ({
   maxIterations: 100,
 });
 
-const MFA_MANUAL_INTERVENTION_TOKEN =
-  '[人工介入:MFA认证|behavior=optional_takeover_if_present|selector=body|method=attribute|attribute=data-auth-stage|expect=mfa|precheck=true|fallbackPattern=mfa,otp,two factor,multi factor,verification code,one time code,authenticator,验证码,二次验证,双重认证,双因素,多因素]';
-
 const LoopRecordingPanel: React.FC<LoopRecordingPanelProps> = ({
   sessionId,
   runtimeSessionId,
@@ -107,6 +105,7 @@ const LoopRecordingPanel: React.FC<LoopRecordingPanelProps> = ({
   const [captureStartIndex, setCaptureStartIndex] = useState<number | null>(null);
   const [draft, setDraft] = useState<LoopDraft>(createDefaultLoopDraft(currentPageUrl));
   const [loadedSessionId, setLoadedSessionId] = useState<string>();
+  const [showInterventionModal, setShowInterventionModal] = useState(false);
 
   useEffect(() => {
     if (!currentPageUrl) {
@@ -251,8 +250,7 @@ const LoopRecordingPanel: React.FC<LoopRecordingPanelProps> = ({
   };
 
   const handleInsertMfaIntervention = () => {
-    insertControlToken(MFA_MANUAL_INTERVENTION_TOKEN);
-    void message.success('已插入 MFA 人工介入控制符');
+    setShowInterventionModal(true);
   };
 
   return (
@@ -318,7 +316,7 @@ const LoopRecordingPanel: React.FC<LoopRecordingPanelProps> = ({
             disabled={loadingDraft}
           />
         </Tooltip>
-        <Tooltip title="插入 MFA 人工介入控制符">
+        <Tooltip title="插入人工介入点（MFA / OTP / 验证码 / SSO / 自定义）">
           <Button
             size="small"
             shape="circle"
@@ -329,6 +327,15 @@ const LoopRecordingPanel: React.FC<LoopRecordingPanelProps> = ({
         </Tooltip>
         {children}
       </div>
+      <ManualInterventionModal
+        open={showInterventionModal}
+        onCancel={() => setShowInterventionModal(false)}
+        onConfirm={(token, config) => {
+          insertControlToken(token);
+          setShowInterventionModal(false);
+          void message.success(`已插入人工介入点：${config.label}`);
+        }}
+      />
     </div>
   );
 };

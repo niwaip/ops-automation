@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { GatewayTimeoutException, Injectable, Logger } from '@nestjs/common';
 
 @Injectable()
 export class RecorderSessionLockService {
@@ -29,8 +29,8 @@ export class RecorderSessionLockService {
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         reject(
-          new Error(
-            `Session execution lock timed out after ${timeoutMs}ms for runtime session: ${key}`
+          new GatewayTimeoutException(
+            `Session execution lock timed out after ${timeoutMs}ms for runtime session: ${key}（执行超时，请稍后重试）`
           )
         );
       }, timeoutMs);

@@ -454,8 +454,22 @@ export class RecorderExportAssemblyService {
       '{"name":"...","description":"...","parameters":[{"name":"...","description":"...","required":false,"exampleValue":"...","targetStepId":"step_2","source":"template.step_2.params.index"}]}',
     ].join('\n');
 
+    const exportModelTimeoutMs = Math.max(
+      1000,
+      parseInt(process.env.RECORDER_EXPORT_MODEL_TIMEOUT_MS || '12000', 10) || 12000
+    );
+    let synthTimer: NodeJS.Timeout | undefined;
     try {
-      const response = await this.modelService.callModel(preferredModel, prompt);
+      const response = await Promise.race([
+        this.modelService.callModel(preferredModel, prompt),
+        new Promise<never>((_, reject) => {
+          synthTimer = setTimeout(() => {
+            reject(
+              new Error(`Export synthesis model (${preferredModel}) timed out after ${exportModelTimeoutMs}ms`)
+            );
+          }, exportModelTimeoutMs);
+        }),
+      ]);
       const parsed = this.parseJsonResult(response.content);
 
       if (!parsed || typeof parsed !== 'object') {
@@ -494,17 +508,14 @@ export class RecorderExportAssemblyService {
       this.logger.warn(
         `Failed to synthesize export parameters and metadata: ${error instanceof Error ? error.message : 'unknown error'}`
       );
-      const metadata = await this.generateExportMetadata(
-        session,
-        userGoal,
-        baselineParameters,
-        outputs,
-        enrichedCommands
-      );
       return {
         parameters: baselineParameters,
-        metadata,
+        metadata: fallbackMetadata,
       };
+    } finally {
+      if (synthTimer) {
+        clearTimeout(synthTimer);
+      }
     }
   }
 
@@ -660,26 +671,40 @@ export class RecorderExportAssemblyService {
       locator: command.locator,
     }));
 
+    const exportModelTimeoutMs = Math.max(
+      1000,
+      parseInt(process.env.RECORDER_EXPORT_MODEL_TIMEOUT_MS || '12000', 10) || 12000
+    );
+    let metadataTimer: NodeJS.Timeout | undefined;
     try {
-      const response = await this.modelService.callModel(
-        preferredModel,
-        [
-          '你是浏览器录制模板分析助手。',
-          '请根据用户目标、录制步骤和参数，生成更像业务模板的名称与描述。',
-          '要求：',
-          '1. 只返回 JSON，不要输出解释。',
-          '2. name 用中文，简洁明确，不要带 browser_recording、URL、IP、端口、test、test123、录制、模板、脚本 等技术噪音。',
-          '3. description 用中文 1-2 句，说明它完成什么任务、依赖哪些关键参数。',
-          '4. 如果存在登录类输入，描述中要体现用户名/密码等登录参数。',
-          `用户目标: ${userGoal}`,
-          `当前页面: ${session.currentPageUrl || 'unknown'}`,
-          `参数: ${JSON.stringify(parameters)}`,
-          `输出: ${JSON.stringify(outputs)}`,
-          `录制步骤: ${JSON.stringify(commandSummary)}`,
-          `兜底建议: ${JSON.stringify(fallback)}`,
-          '返回格式: {"name":"...","description":"..."}',
-        ].join('\n\n')
-      );
+      const response = await Promise.race([
+        this.modelService.callModel(
+          preferredModel,
+          [
+            '你是浏览器录制模板分析助手。',
+            '请根据用户目标、录制步骤和参数，生成更像业务模板的名称与描述。',
+            '要求：',
+            '1. 只返回 JSON，不要输出解释。',
+            '2. name 用中文，简洁明确，不要带 browser_recording、URL、IP、端口、test、test123、录制、模板、脚本 等技术噪音。',
+            '3. description 用中文 1-2 句，说明它完成什么任务、依赖哪些关键参数。',
+            '4. 如果存在登录类输入，描述中要体现用户名/密码等登录参数。',
+            `用户目标: ${userGoal}`,
+            `当前页面: ${session.currentPageUrl || 'unknown'}`,
+            `参数: ${JSON.stringify(parameters)}`,
+            `输出: ${JSON.stringify(outputs)}`,
+            `录制步骤: ${JSON.stringify(commandSummary)}`,
+            `兜底建议: ${JSON.stringify(fallback)}`,
+            '返回格式: {"name":"...","description":"..."}',
+          ].join('\n\n')
+        ),
+        new Promise<never>((_, reject) => {
+          metadataTimer = setTimeout(() => {
+            reject(
+              new Error(`Export metadata model (${preferredModel}) timed out after ${exportModelTimeoutMs}ms`)
+            );
+          }, exportModelTimeoutMs);
+        }),
+      ]);
 
       const parsed = this.parseJsonResult(response.content);
       const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
@@ -698,6 +723,10 @@ export class RecorderExportAssemblyService {
         `Failed to generate export metadata: ${error instanceof Error ? error.message : 'unknown error'}`
       );
       return fallback;
+    } finally {
+      if (metadataTimer) {
+        clearTimeout(metadataTimer);
+      }
     }
   }
 

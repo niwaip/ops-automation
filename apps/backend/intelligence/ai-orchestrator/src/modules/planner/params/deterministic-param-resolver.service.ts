@@ -168,6 +168,17 @@ export class DeterministicParamResolverService {
       return undefined;
     }
 
+    // 2.5. Multi-step browser/result-selection directives (e.g. "打开百度 搜索 skills 查看第一个结果"):
+    // Deterministic regex cannot reliably isolate the search query from surrounding navigation or
+    // result-selection clauses; leave extraction to the LLM parameter recognizer.
+    if (
+      /(?:查看|点击|打开|进入|选择)\s*第\s*[一二三四五六七八九十\d]+\s*[个条项位]?/u.test(subject) ||
+      (/(?:打开|访问|进入|去)\s*(?:百度|谷歌|google|baidu|bing|必应|网页|网站|首页)/iu.test(subject) &&
+        /(?:搜索|查询|检索|查找|search)/iu.test(subject))
+    ) {
+      return undefined;
+    }
+
     const sequentialAliases = [...policy.signals.sequential].sort((a, b) => b.length - a.length);
     const separatorPositions = sequentialAliases
       .map((alias) => ({ alias, index: subject.indexOf(alias) }))

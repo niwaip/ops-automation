@@ -735,5 +735,65 @@ describe('RecorderTemplateExportService', () => {
       value: '用户名',
     });
   });
+
+  it('exports stop_if_present manual interventions with on_mismatch=stop and safe RegExp construction', async () => {
+    const service = new RecorderTemplateExportService({} as any, new RecorderLoopService());
+    const steps = await service.buildTemplateStepsForExport(
+      {
+        runtimeSessionId: 'runtime-stop-intervention',
+        currentPageUrl: 'https://example.com/app',
+        lastObservation: {
+          currentPageUrl: 'https://example.com/app',
+          title: 'App',
+          text: 'app page',
+          inputs: [],
+          buttons: [],
+          headings: [],
+          links: [],
+        },
+        history: [],
+        manualInterventions: [
+          {
+            id: 'manual-stop-1',
+            label: '风控拦截',
+            behavior: 'stop_if_present',
+            createdAt: new Date().toISOString(),
+            startCommandIndex: 1,
+            signal: {
+              selector: 'body',
+              method: 'attribute',
+              attribute: 'data-risk',
+              expectedValue: 'blocked',
+              fallbackPattern: 'risk/block|风控拦截',
+            },
+          },
+        ],
+        executedCommands: [
+          {
+            tool: 'navigate',
+            params: { url: 'https://example.com/app' },
+            description: '打开应用',
+          },
+          {
+            tool: 'click',
+            params: { selector: '#submit' },
+            description: '提交',
+          },
+        ],
+      } as any,
+      '提交审批'
+    );
+
+    const branchStep = steps?.find((item) => item.action === 'branch');
+    expect(branchStep?.branch?.on_match).toBe('continue');
+    expect(branchStep?.branch?.on_mismatch).toBe('stop');
+    expect(branchStep?.branch?.condition_fn).toContain('new RegExp(');
+    expect(branchStep?.branch?.condition_fn).not.toContain('/risk/block');
+
+    const fallbackReadStep = steps?.find(
+      (item) => item.action === 'read_value' && item.params?.selector === 'body' && item.params?.method === 'innerText'
+    );
+    expect(fallbackReadStep?.params?.only_when_empty).toBe('manual_checkpoint_1_0_signal');
+  });
 });
 

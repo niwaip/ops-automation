@@ -10,7 +10,8 @@ export interface AIControlsTakeoverBannerProps {
   isDarkTheme: boolean;
   onStartTakeover: () => void | Promise<void>;
   onStopTakeover: () => void | Promise<void>;
-  onResumeAfterTakeover: () => void | Promise<void>;
+  onRetryReconcile?: () => void | Promise<void>;
+  onResumeAfterTakeover: (options?: { force?: boolean }) => void | Promise<void>;
   onResetTakeover: () => void;
 }
 
@@ -19,6 +20,7 @@ export const AIControlsTakeoverBanner: React.FC<AIControlsTakeoverBannerProps> =
   isDarkTheme,
   onStartTakeover,
   onStopTakeover,
+  onRetryReconcile,
   onResumeAfterTakeover,
   onResetTakeover,
 }) => {
@@ -160,15 +162,40 @@ export const AIControlsTakeoverBanner: React.FC<AIControlsTakeoverBannerProps> =
             </Button>
           ) : null}
           {takeoverState.mode === 'ready_to_resume' ? (
-            <Button
-              type="primary"
-              disabled={takeoverState.resumeCommands.length === 0}
-              onClick={() => {
-                void onResumeAfterTakeover();
-              }}
-            >
-              继续执行
-            </Button>
+            <>
+              {takeoverState.resumeCommands.length === 0 && onRetryReconcile ? (
+                <Button
+                  type="primary"
+                  onClick={() => {
+                    void onRetryReconcile();
+                  }}
+                >
+                  重试生成恢复方案
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="primary"
+                    disabled={takeoverState.resumeCommands.length === 0}
+                    onClick={() => {
+                      void onResumeAfterTakeover();
+                    }}
+                  >
+                    {takeoverState.gateBlocked ? '重新检测并继续' : '继续执行'}
+                  </Button>
+                  {takeoverState.gateBlocked ? (
+                    <Button
+                      danger
+                      onClick={() => {
+                        void onResumeAfterTakeover({ force: true });
+                      }}
+                    >
+                      强制继续
+                    </Button>
+                  ) : null}
+                </>
+              )}
+            </>
           ) : null}
           {takeoverState.mode !== 'recording' &&
           takeoverState.mode !== 'reconciling' &&

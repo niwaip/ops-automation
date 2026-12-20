@@ -44,7 +44,7 @@ export interface PatchScriptMeta {
 export interface StartTakeoverRequest {
   runtimeSessionId: string;
   sessionId?: string;
-  backend: 'cli' | 'chrome-devtools';
+  backend: 'cli' | 'chrome-devtools' | 'playwright-sdk';
   failedStepId?: string;
   failedCommand?: FailedCommand;
   reason?: string;
@@ -83,27 +83,39 @@ export interface StopTakeoverResponse {
   observation: ObservationSnapshot;
 }
 
+export interface TakeoverGateVerification {
+  selector?: string;
+  method?: 'innerText' | 'textContent' | 'value' | 'attribute' | 'visible';
+  attribute?: string;
+  expectedValue?: string;
+  pattern?: string;
+  force?: boolean;
+}
+
 export interface ResumeAfterTakeoverRequest {
   runtimeSessionId: string;
-  backend: 'cli' | 'chrome-devtools';
+  backend: 'cli' | 'chrome-devtools' | 'playwright-sdk';
   takeoverSessionId?: string;
   strategy?: ResumeStrategy;
   resumeCommands: MCPCommand[];
+  verifyCleared?: TakeoverGateVerification;
 }
 
 export interface ResumeAfterTakeoverResponse {
   success: boolean;
   runtimeSessionId: string;
-  status: 'resuming' | 'completed' | 'error';
+  status: 'resuming' | 'completed' | 'error' | 'gate_still_active';
   results: Array<Record<string, unknown>>;
   generatedSteps?: BrowserActionStep[];
+  gateActive?: boolean;
+  gateMessage?: string;
 }
 
 export interface TakeoverSessionState {
   takeoverSessionId: string;
   runtimeSessionId: string;
   sessionId?: string;
-  backend: 'cli' | 'chrome-devtools';
+  backend: 'cli' | 'chrome-devtools' | 'playwright-sdk';
   status: TakeoverStatus;
   startedAt: string;
   stoppedAt?: string;

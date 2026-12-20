@@ -857,5 +857,64 @@ describe('RecorderDebugOutcomeService', () => {
     expect(outcome.verification.confidence).toBeLessThan(0.5);
     expect(outcome.verification.failureReason).toContain('执行与观察不一致');
   });
+
+  it('fails navigate verification when explicit target path lands on site root', () => {
+    const service = new RecorderDebugOutcomeService();
+    const outcome = service.buildOutcome({
+      status: 'executed',
+      reply: '已执行当前页面操作。',
+      userGoal: '打开 https://github.com/colonelpanic8/freefall',
+      beforeObservation: {
+        currentPageUrl: 'about:blank',
+        title: '',
+        text: '',
+        inputs: [],
+        buttons: [],
+        headings: [],
+        links: [],
+        suggestedParameters: [],
+      },
+      observation: {
+        currentPageUrl: 'https://github.com/',
+        title: 'GitHub',
+        text: 'GitHub homepage',
+        inputs: [],
+        buttons: [],
+        headings: [],
+        links: [],
+        suggestedParameters: [],
+      },
+      commands: [
+        {
+          tool: 'navigate',
+          params: { url: 'https://github.com/colonelpanic8/freefall' },
+          description: '导航到 https://github.com/colonelpanic8/freefall',
+        },
+      ],
+      execution: {
+        success: true,
+        results: [],
+        executedCommands: [
+          {
+            tool: 'navigate',
+            params: { url: 'https://github.com/colonelpanic8/freefall' },
+            description: '导航到 https://github.com/colonelpanic8/freefall',
+          },
+        ],
+      },
+    });
+
+    expect(outcome.verification.verifier).toBe('navigate');
+    expect(outcome.verification.success).toBe(false);
+    expect(outcome.verification.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'url_changed',
+          passed: false,
+          message: expect.stringContaining('停留在站点首页'),
+        }),
+      ])
+    );
+  });
 });
 

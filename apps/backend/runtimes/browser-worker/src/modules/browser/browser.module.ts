@@ -4,6 +4,7 @@ import { TakeoverController } from './takeover.controller';
 import { BrowserService } from './browser.service';
 import { ChromeDevtoolsCliAdapter } from './adapters/chrome-devtools-cli.adapter';
 import { PlaywrightCliAdapter } from './adapters/playwright-cli.adapter';
+import { PlaywrightSdkAdapter, PlaywrightSdkSessionManager } from './adapters/playwright-sdk';
 import {
   PlaywrightCliRunner,
   PlaywrightSessionManager,
@@ -25,6 +26,7 @@ import { BrowserSchemaService } from './application/browser-schema.service';
 import { CodegenScriptParserService } from './application/codegen-script-parser.service';
 import { TakeoverOrchestratorService } from './application/takeover-orchestrator.service';
 import { BrowserSessionRegistry } from './infrastructure/browser-session.registry';
+import { TakeoverStateStoreProvider } from './infrastructure/takeover-state.store';
 import { BrowserStepMapper } from './mappers/browser-step.mapper';
 import { BrowserArtifactRefFactory } from './application/browser-artifact-ref.factory';
 import { BrowserPostActionStateService } from './application/browser-post-action-state.service';
@@ -62,6 +64,7 @@ import { BrowserArtifactCleanupService } from './application/browser-artifact-cl
     BrowserContentQualityService,
     CaptureProfileResolverService,
     BrowserSessionRegistry,
+    TakeoverStateStoreProvider,
     PlaywrightCliRunner,
     PlaywrightSessionManager,
     PlaywrightStateManager,
@@ -71,6 +74,8 @@ import { BrowserArtifactCleanupService } from './application/browser-artifact-cl
     PlaywrightInspectionHandler,
     PlaywrightSearchHandler,
     PlaywrightCliAdapter,
+    PlaywrightSdkSessionManager,
+    PlaywrightSdkAdapter,
     ChromeDevtoolsCliAdapter,
   ],
   exports: [BrowserService],
