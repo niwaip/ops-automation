@@ -173,7 +173,7 @@ export class BrowserRuntimeAdapter implements RuntimeAdapter {
 
   async inspectState(input: {
     runtimeSessionId: string;
-    backend?: 'cli' | 'chrome-devtools';
+    backend?: 'cli' | 'chrome-devtools' | 'playwright-sdk';
   }): Promise<BrowserPageStateResponse> {
     const response = await axios.post<BrowserPageStateResponse>(
       `${this.browserWorkerUrl}${BROWSER_WORKER_ENDPOINTS.INSPECT_STATE}`,
@@ -188,7 +188,7 @@ export class BrowserRuntimeAdapter implements RuntimeAdapter {
 
   async assertState(input: {
     runtimeSessionId: string;
-    backend?: 'cli' | 'chrome-devtools';
+    backend?: 'cli' | 'chrome-devtools' | 'playwright-sdk';
     pageUrl?: string;
     pageUrlIncludes?: string;
     pageTitle?: string;

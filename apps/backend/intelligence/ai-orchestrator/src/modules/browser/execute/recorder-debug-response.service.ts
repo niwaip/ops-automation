@@ -171,12 +171,16 @@ export class RecorderDebugResponseService {
     session.revision = (session.revision || 0) + 1;
   }
 
-  finalizeSession(session: RecorderDebugSessionLike, maxHistory: number): void {
+  finalizeSession(
+    session: RecorderDebugSessionLike,
+    maxHistory: number,
+    retainRecentTurnCount: number = maxHistory
+  ): void {
     // v4.1 §15: compress older turns to outcome summaries instead of dropping them outright.
-    // The most recent `maxHistory` turns stay uncompressed for fresh context; older turns
+    // The most recent `retainRecentTurnCount` turns stay uncompressed for fresh context; older turns
     // are reduced to {role, content, timestamp, outcome (diff + toolExecution only)}.
     this.historyCompressionService.compressHistory(session.history, {
-      retainRecentTurnCount: maxHistory,
+      retainRecentTurnCount,
     });
     // Absolute cap to prevent unbounded growth: keep last 3x maxHistory turns (recent +
     // compressed). Load-bearing turns (exportArtifacts / loopDraft / loopState) are

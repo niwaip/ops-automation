@@ -7,6 +7,7 @@ import type {
   ReconcileAfterTakeoverResponse,
   RecorderPatchStep,
   RecorderTakeoverObservation,
+  TakeoverGateVerification,
 } from '@/services/recorder.service';
 
 // MCP-style command interface
@@ -343,6 +344,8 @@ export interface TakeoverUiState {
   strategy?: ReconcileAfterTakeoverResponse['strategy'];
   explanation?: string;
   resumeCommands: MCPCommand[];
+  verifyCleared?: TakeoverGateVerification;
+  gateBlocked?: boolean;
 }
 
 export interface BrowserInitResponse {

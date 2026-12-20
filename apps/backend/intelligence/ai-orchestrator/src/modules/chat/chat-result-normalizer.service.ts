@@ -767,6 +767,23 @@ export class ChatResultNormalizerService {
           path: this.asString(record.path),
           sizeBytes,
         });
+      } else {
+        const artifactNested = this.asRecord(record.artifact);
+        const snapshotNested = this.asRecord(record.snapshot);
+        const nestedPath = this.firstNonEmptyString(
+          this.asString(artifactNested?.path),
+          this.asString(snapshotNested?.path),
+          this.asString(record.artifactPath),
+          this.asString(record.snapshotPath)
+        );
+        if (nestedPath) {
+          artifacts.push({
+            type: snapshotNested ? 'snapshot' : artifactType || 'snapshot',
+            artifactType: snapshotNested ? 'snapshot' : artifactType || 'snapshot',
+            name: name || (this.asString(record.command) ? `${this.asString(record.command)}-snapshot` : undefined),
+            path: nestedPath,
+          });
+        }
       }
 
       Object.values(record).forEach((item) => {
@@ -788,33 +805,80 @@ export class ChatResultNormalizerService {
       if (!record) {
         return;
       }
+      const artifactRecord = this.asRecord(record.artifact);
+      const snapshotRecord = this.asRecord(record.snapshot);
+      const metadataRecord = this.asRecord(record.metadata);
+      const nestedPath = this.firstNonEmptyString(
+        this.asString(record.path),
+        this.asString(artifactRecord?.path),
+        this.asString(snapshotRecord?.path),
+        this.asString(record.artifactPath),
+        this.asString(record.snapshotPath),
+        this.asString(metadataRecord?.artifactPath),
+        this.asString(metadataRecord?.snapshotPath),
+        this.asString(metadataRecord?.path)
+      );
+      const nestedFileName = nestedPath
+        ? nestedPath.split('/').filter(Boolean).pop()
+        : undefined;
+      const fallbackBrowserUrl = nestedFileName
+        ? `/api/browser-runtime/artifacts/${encodeURIComponent(nestedFileName)}`
+        : undefined;
+
       const rawDownloadUrl = this.firstNonEmptyString(
         this.asString(record.downloadUrl),
-        this.asString(record.url)
+        this.asString(record.url),
+        fallbackBrowserUrl
       );
       const rawUrl = this.firstNonEmptyString(
         this.asString(record.url),
-        this.asString(record.downloadUrl)
+        this.asString(record.downloadUrl),
+        fallbackBrowserUrl
       );
+      const command = this.asString(record.command);
+      const resolvedName = this.firstNonEmptyString(
+        this.asString(record.name),
+        this.asString(record.label),
+        nestedFileName,
+        command ? `${command}-snapshot` : undefined
+      );
+      const inferredImageMime = nestedFileName
+        ? /\.png$/i.test(nestedFileName)
+          ? 'image/png'
+          : /\.jpe?g$/i.test(nestedFileName)
+            ? 'image/jpeg'
+            : /\.webp$/i.test(nestedFileName)
+              ? 'image/webp'
+              : /\.gif$/i.test(nestedFileName)
+                ? 'image/gif'
+                : undefined
+        : undefined;
       const artifact: WorkflowResultArtifact = {
         type:
           this.asString(record.type) ||
           this.asString(record.artifactType) ||
           this.asString(record.artifact_type) ||
+          (snapshotRecord || inferredImageMime ? 'snapshot' : undefined) ||
           (this.firstNonEmptyString(rawDownloadUrl, rawUrl) ? 'file' : 'artifact'),
         artifactType: this.firstNonEmptyString(
           this.asString(record.artifactType),
           this.asString(record.artifact_type),
-          this.asString(record.type)
+          this.asString(record.type),
+          snapshotRecord || inferredImageMime ? 'snapshot' : undefined
         ),
-        name: this.firstNonEmptyString(this.asString(record.name), this.asString(record.label)),
-        label: this.firstNonEmptyString(this.asString(record.label), this.asString(record.name)),
+        name: resolvedName,
+        label: this.firstNonEmptyString(
+          this.asString(record.label),
+          this.asString(record.name),
+          resolvedName
+        ),
         downloadUrl: this.normalizeArtifactUrl(rawDownloadUrl),
         url: this.normalizeArtifactUrl(rawUrl),
-        path: this.asString(record.path),
+        path: nestedPath,
         mimeType: this.firstNonEmptyString(
           this.asString(record.mimeType),
-          this.asString(record.mime_type)
+          this.asString(record.mime_type),
+          inferredImageMime
         ),
         sizeBytes:
           typeof record.sizeBytes === 'number'
@@ -824,6 +888,9 @@ export class ChatResultNormalizerService {
               : undefined,
       };
       const artifactLocation = artifact.downloadUrl || artifact.url || artifact.path;
+      if (!artifactLocation && !artifact.name && !artifact.label) {
+        return;
+      }
       const dedupeKey = artifactLocation || `${artifact.type}|${artifact.name || ''}`;
       if (seen.has(dedupeKey)) {
         return;
@@ -860,11 +927,12 @@ export class ChatResultNormalizerService {
 
     return Boolean(
       artifact.downloadUrl ||
-      /document|file|report|export|attachment/i.test(artifactType) ||
+      /document|file|report|export|attachment|snapshot|image/i.test(artifactType) ||
       /\/renders\//i.test(url) ||
-      /\.(?:md|pdf|docx?|xlsx?|csv|json|txt|zip)(?:$|[?#])/i.test(name) ||
-      /\.(?:md|pdf|docx?|xlsx?|csv|json|txt|zip)(?:$|[?#])/i.test(url) ||
-      /^(?:text\/markdown|text\/plain|application\/(?:pdf|json|zip|vnd\.))/i.test(mimeType)
+      /\/api\/browser-runtime\/artifacts\//i.test(url) ||
+      /\.(?:md|pdf|docx?|xlsx?|csv|json|txt|zip|png|jpe?g|gif|webp)(?:$|[?#])/i.test(name) ||
+      /\.(?:md|pdf|docx?|xlsx?|csv|json|txt|zip|png|jpe?g|gif|webp)(?:$|[?#])/i.test(url) ||
+      /^(?:text\/markdown|text\/plain|image\/|application\/(?:pdf|json|zip|vnd\.))/i.test(mimeType)
     );
   }
 

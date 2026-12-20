@@ -170,6 +170,10 @@ export function inferFieldValueFromExplicitPatterns(
       '关键词',
     ])
   ) {
+    // 复合指令（包含“查看/点击第N个结果”等后续动作）交由 LLM 提取，避免贪婪正则覆盖模型结果
+    if (/(?:查看|点击|打开|进入|选择)\s*第\s*[一二三四五六七八九十\d]+\s*[个条项位]?/u.test(userInput)) {
+      return undefined;
+    }
     const searchMatch = userInput.match(/(?:检索|搜索|查找|查询|搜|找)\s*(.+)/i);
     if (searchMatch?.[1]?.trim()) {
       return searchMatch[1].trim();

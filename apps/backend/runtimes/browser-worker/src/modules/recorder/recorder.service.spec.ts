@@ -51,4 +51,23 @@ describe('RecorderService', () => {
       'No browser worker found for runtime session runtime-missing'
     );
   });
+
+  it('stopTakeoverRecording should return the final script returned by stopBrowser', async () => {
+    const service = createService();
+    (service as any).sessions.set('runtime-stop', {
+      id: 'runtime-stop',
+      status: 'recording',
+      url: 'https://example.com',
+      script: 'stale polled script',
+      cdpPort: 9222,
+      noVncPort: 6080,
+      codegenBaseUrl: 'http://127.0.0.1:3011',
+    });
+    jest.spyOn(service, 'stopBrowser').mockResolvedValue('authoritative final script');
+
+    const result = await service.stopTakeoverRecording('runtime-stop');
+
+    expect(result.rawScript).toBe('authoritative final script');
+    expect(typeof result.recordedAt).toBe('string');
+  });
 });

@@ -57,6 +57,7 @@ export const useRecorderTakeover = ({
       reason: string;
       originalCommands: MCPCommand[];
       failedCommand?: MCPCommand;
+      verifyCleared?: TakeoverUiState['verifyCleared'];
     }) => {
       const runtimeSessionId = input.runtimeSessionId?.trim();
       if (!runtimeSessionId) {
@@ -88,6 +89,8 @@ export const useRecorderTakeover = ({
             : undefined,
           patchSteps: [],
           resumeCommands: [],
+          verifyCleared: input.verifyCleared,
+          gateBlocked: false,
         };
       });
     },
@@ -121,6 +124,47 @@ export const useRecorderTakeover = ({
     }
   };
 
+  const runReconcile = async (input: {
+    sessionId: string;
+    runtimeSessionId: string;
+    backend: ExecutionBackend;
+    failedCommand?: TakeoverUiState['failedCommand'];
+    originalCommands: MCPCommand[];
+    patchSteps: TakeoverUiState['patchSteps'];
+    observation: NonNullable<TakeoverUiState['observation']>;
+  }) => {
+    setTakeoverState((prev) => ({
+      ...prev,
+      mode: 'reconciling',
+      patchSteps: input.patchSteps,
+      observation: input.observation,
+    }));
+
+    try {
+      const reconcile = await recorderRuntimeService.reconcileAfterTakeover(input);
+      setTakeoverState((prev) => ({
+        ...prev,
+        mode: 'ready_to_resume',
+        patchSteps: input.patchSteps,
+        observation: input.observation,
+        strategy: reconcile.strategy,
+        explanation: reconcile.explanation,
+        resumeCommands: reconcile.resumeCommands,
+      }));
+      void message.success('已生成恢复方案');
+    } catch (error: unknown) {
+      setTakeoverState((prev) => ({
+        ...prev,
+        mode: 'ready_to_resume',
+        patchSteps: input.patchSteps,
+        observation: input.observation,
+        explanation: resolveErrorMessage(error, '恢复方案生成失败'),
+        resumeCommands: [],
+      }));
+      void message.warning('已结束接管，但恢复方案生成失败，可点击重试');
+    }
+  };
+
   const handleStopTakeover = async () => {
     if (
       takeoverState.mode !== 'recording' ||
@@ -145,7 +189,7 @@ export const useRecorderTakeover = ({
         setCurrentPageUrl(stopped.observation.currentPageUrl);
       }
 
-      const reconcileRequest = {
+      await runReconcile({
         sessionId: takeoverState.sessionId || recorderDebugSessionId || stopped.runtimeSessionId,
         runtimeSessionId: stopped.runtimeSessionId,
         backend: takeoverState.backend || executionBackend,
@@ -153,31 +197,7 @@ export const useRecorderTakeover = ({
         originalCommands: takeoverState.originalCommands,
         patchSteps: stopped.patchSteps,
         observation: stopped.observation,
-      };
-
-      try {
-        const reconcile = await recorderRuntimeService.reconcileAfterTakeover(reconcileRequest);
-        setTakeoverState((prev) => ({
-          ...prev,
-          mode: 'ready_to_resume',
-          patchSteps: stopped.patchSteps,
-          observation: stopped.observation,
-          strategy: reconcile.strategy,
-          explanation: reconcile.explanation,
-          resumeCommands: reconcile.resumeCommands,
-        }));
-        void message.success('已生成恢复方案');
-      } catch (error: unknown) {
-        setTakeoverState((prev) => ({
-          ...prev,
-          mode: 'ready_to_resume',
-          patchSteps: stopped.patchSteps,
-          observation: stopped.observation,
-          explanation: resolveErrorMessage(error, '恢复方案生成失败'),
-          resumeCommands: [],
-        }));
-        void message.warning('已结束接管，但恢复方案生成失败');
-      }
+      });
     } catch (error: unknown) {
       setTakeoverState((prev) => ({
         ...prev,
@@ -187,7 +207,28 @@ export const useRecorderTakeover = ({
     }
   };
 
-  const handleResumeAfterTakeover = async () => {
+  const handleRetryReconcile = async () => {
+    if (
+      takeoverState.mode !== 'ready_to_resume' ||
+      !takeoverState.runtimeSessionId ||
+      !takeoverState.observation
+    ) {
+      return;
+    }
+
+    await runReconcile({
+      sessionId:
+        takeoverState.sessionId || recorderDebugSessionId || takeoverState.runtimeSessionId,
+      runtimeSessionId: takeoverState.runtimeSessionId,
+      backend: takeoverState.backend || executionBackend,
+      failedCommand: takeoverState.failedCommand,
+      originalCommands: takeoverState.originalCommands,
+      patchSteps: takeoverState.patchSteps,
+      observation: takeoverState.observation,
+    });
+  };
+
+  const handleResumeAfterTakeover = async (options?: { force?: boolean }) => {
     if (
       takeoverState.mode !== 'ready_to_resume' ||
       !takeoverState.runtimeSessionId ||
@@ -199,16 +240,37 @@ export const useRecorderTakeover = ({
     setTakeoverState((prev) => ({
       ...prev,
       mode: 'resuming',
+      gateBlocked: false,
     }));
 
     try {
+      const verifyCleared = takeoverState.verifyCleared
+        ? {
+            ...takeoverState.verifyCleared,
+            ...(options?.force ? { force: true } : {}),
+          }
+        : undefined;
       const resumed = await recorderRuntimeService.resumeAfterTakeover({
         runtimeSessionId: takeoverState.runtimeSessionId,
         takeoverSessionId: takeoverState.takeoverSessionId,
         backend: takeoverState.backend || executionBackend,
         strategy: takeoverState.strategy,
         resumeCommands: takeoverState.resumeCommands,
+        ...(verifyCleared ? { verifyCleared } : {}),
       });
+
+      if (resumed.status === 'gate_still_active' || resumed.gateActive) {
+        const warningText =
+          resumed.gateMessage || '检测到人工介入门禁仍未解除，请完成处理后再点击继续执行';
+        setTakeoverState((prev) => ({
+          ...prev,
+          mode: 'ready_to_resume',
+          explanation: warningText,
+          gateBlocked: true,
+        }));
+        void message.warning(warningText);
+        return;
+      }
 
       setHistory((prev) => [
         ...prev,
@@ -240,6 +302,7 @@ export const useRecorderTakeover = ({
     markTakeoverRequired,
     handleStartTakeover,
     handleStopTakeover,
+    handleRetryReconcile,
     handleResumeAfterTakeover,
   };
 };

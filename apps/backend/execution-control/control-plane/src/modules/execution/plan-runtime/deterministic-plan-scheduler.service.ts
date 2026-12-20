@@ -18,6 +18,7 @@ import { OutputNormalizerService } from './output-normalizer.service';
 import { GracePolicyService } from './grace-policy.service';
 import { ERROR_CODES } from '@ops/backend-error-codes';
 import { buildDeterministicExecutionResult } from './deterministic-execution-result.builder';
+import { aggregateExecutionUsage } from '../shared/execution-usage.helper';
 import { DeterministicReadySetService } from './deterministic-ready-set.service';
 import { ResultRefService } from '../result-ref/result-ref.service';
 import { unwrapStoredStepOutput } from './stored-step-output';
@@ -771,13 +772,16 @@ export class DeterministicPlanSchedulerService {
     );
 
     if (!result.success) {
-      // Persist the prompt snapshot (when the orchestrator emitted one) so the
-      // debug console can inspect failed LLM steps too.
-      if (result.promptDebug) {
+      // Persist the prompt snapshot and usage metadata (when emitted) so the
+      // debug console and usage views can inspect failed LLM steps too.
+      if (result.promptDebug || result.usage) {
         await this.prisma.executionStep.update({
           where: { id: step.id },
           data: {
-            outputJson: { __promptDebug: result.promptDebug } as any,
+            outputJson: {
+              ...(result.promptDebug ? { __promptDebug: result.promptDebug } : {}),
+              ...(result.usage ? { __usage: result.usage } : {}),
+            } as any,
           },
         });
       }
@@ -789,12 +793,14 @@ export class DeterministicPlanSchedulerService {
     const normalizedOutput = this.validateOutputContract(step, result.output || {}, execution.id);
 
     // The frozen output schema (additionalProperties: false) is the sole arbiter
-    // for business output; the prompt snapshot is merged AFTER validation so it
-    // never participates in contract checks. Downstream consumers read
-    // outputJson by declared keys only, so the extra key is inert.
-    const persistedOutput = result.promptDebug
-      ? { ...normalizedOutput, __promptDebug: result.promptDebug }
-      : normalizedOutput;
+    // for business output; debug/usage metadata are merged AFTER validation so
+    // they never participate in contract checks. Downstream consumers read
+    // outputJson by declared keys only, so the extra underscore keys are inert.
+    const persistedOutput = {
+      ...normalizedOutput,
+      ...(result.promptDebug ? { __promptDebug: result.promptDebug } : {}),
+      ...(result.usage ? { __usage: result.usage } : {}),
+    };
 
     await this.prisma.executionStep.update({
       where: { id: step.id },
@@ -1369,29 +1375,7 @@ export class DeterministicPlanSchedulerService {
       ? [...(checkResult.artifacts || []), materializedReportArtifact]
       : (checkResult.artifacts || []);
 
-    let usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | undefined;
-    if (this.prisma.llmUsageLedger) {
-      try {
-        const ledgerAgg = await this.prisma.llmUsageLedger.aggregate({
-          where: { executionId: execution.id },
-          _sum: {
-            inputTokens: true,
-            outputTokens: true,
-          },
-        });
-        const promptTokens = ledgerAgg._sum.inputTokens || 0;
-        const completionTokens = ledgerAgg._sum.outputTokens || 0;
-        if (promptTokens > 0 || completionTokens > 0) {
-          usage = {
-            prompt_tokens: promptTokens,
-            completion_tokens: completionTokens,
-            total_tokens: promptTokens + completionTokens,
-          };
-        }
-      } catch (err) {
-        this.logger.warn(`Failed to aggregate llm usage for execution ${execution.id}: ${(err as Error).message}`);
-      }
-    }
+    const usage = await aggregateExecutionUsage(this.prisma, execution.id, this.logger);
 
     const endedAt = new Date();
     const resultJson = buildDeterministicExecutionResult({

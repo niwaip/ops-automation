@@ -18,6 +18,10 @@ import {
 } from './browser-execution.adapter';
 import { WorkerService } from '../../worker/worker.service';
 import {
+  resolveHtmlCaptureLimit,
+  shouldCapturePageHtml,
+} from '../application/browser-step-capture.util';
+import {
   BrowserPageReadinessResult,
   BrowserPageReadinessService,
 } from '../application/browser-page-readiness.service';
@@ -169,12 +173,19 @@ export class PlaywrightCliAdapter implements BrowserExecutionAdapter, Playwright
         sessionId
       );
       const readiness = await this.waitForStandardPageReadiness(dto, sessionId);
-      const needArtifacts =
-        this.normalizedArtifactsEnabled() ||
-        (process.env.BROWSER_CONTENT_EXTRACTION_ENABLED !== 'false' && Boolean(dto.captureProfile));
-      const shouldIncludeHtml = needArtifacts && dto.action !== 'wait' && dto.action !== 'screenshot';
+      const shouldIncludeHtml = shouldCapturePageHtml({
+        action: dto.action,
+        captureProfile: dto.captureProfile as Record<string, unknown> | undefined,
+        artifactsEnabled: this.normalizedArtifactsEnabled(),
+      });
+      const maxHtmlChars = resolveHtmlCaptureLimit(
+        dto.captureProfile as Record<string, unknown> | undefined
+      );
 
-      const pageState = await this.inspectPageState(sessionId, { includeHtml: shouldIncludeHtml }).catch(
+      const pageState = await this.inspectPageState(sessionId, {
+        includeHtml: shouldIncludeHtml,
+        maxHtmlChars,
+      }).catch(
         () =>
           ({
             runtimeSessionId: sessionId,
@@ -599,7 +610,7 @@ export class PlaywrightCliAdapter implements BrowserExecutionAdapter, Playwright
 
   async inspectPageState(
     sessionId: string,
-    options?: { includeHtml?: boolean }
+    options?: { includeHtml?: boolean; maxHtmlChars?: number }
   ): Promise<BrowserPageStateDto> {
     return this.inspectionHandler.inspectPageState(sessionId, options);
   }

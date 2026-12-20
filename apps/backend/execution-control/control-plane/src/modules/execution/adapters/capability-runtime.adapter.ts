@@ -289,10 +289,30 @@ export class CapabilityRuntimeAdapter implements RuntimeAdapter {
           return;
         }
 
+        const resolvedPath = artifactPath || snapshotPath;
+        const resolvedFileName = resolvedPath
+          ? resolvedPath.split('/').filter(Boolean).pop()
+          : undefined;
+        const resolvedUrl = resolvedFileName
+          ? `/api/browser-runtime/artifacts/${encodeURIComponent(resolvedFileName)}`
+          : undefined;
+        const resolvedMimeType = resolvedFileName
+          ? /\.png$/i.test(resolvedFileName)
+            ? 'image/png'
+            : /\.jpe?g$/i.test(resolvedFileName)
+              ? 'image/jpeg'
+              : /\.webp$/i.test(resolvedFileName)
+                ? 'image/webp'
+                : undefined
+          : undefined;
+
         artifacts.push({
           type: snapshotId ? 'snapshot' : 'browser_artifact',
           id: snapshotId,
-          name: command ? `${command}-${index + 1}` : undefined,
+          name: command ? `${command}-${index + 1}` : resolvedFileName,
+          ...(resolvedPath ? { path: resolvedPath } : {}),
+          ...(resolvedUrl ? { url: resolvedUrl } : {}),
+          ...(resolvedMimeType ? { mimeType: resolvedMimeType } : {}),
           metadata: {
             ...(command ? { command } : {}),
             ...(status ? { status } : {}),

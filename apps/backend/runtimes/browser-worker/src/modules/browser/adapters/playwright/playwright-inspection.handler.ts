@@ -13,6 +13,11 @@ import { PlaywrightCliRunner } from './playwright-cli.runner';
 import { PlaywrightSessionManager } from './playwright-session.manager';
 import { PlaywrightPageReader } from './playwright-page-reader.handler';
 import {
+  buildVisualReadyWaitSnippet,
+  resolveScreenshotFullPage,
+  resolveScreenshotVisualReadyTimeoutMs,
+} from '../../application/browser-step-capture.util';
+import {
   BrowserSnapshotState,
   CliActionResult,
   CliExecResult,
@@ -69,8 +74,18 @@ export class PlaywrightInspectionHandler {
 
     const screenshotPath = path.join(this.config.artifactDir, `${sessionId}-${Date.now()}.png`);
     const target = this.cliRunner.readOptionalStringParam(params, ['target', 'selector']);
-    const fullPage = params.fullPage === true;
-    let result = await this.captureScreenshot(sessionId, screenshotPath, { target, fullPage });
+    const fullPage = resolveScreenshotFullPage({
+      explicitFullPage: typeof params.fullPage === 'boolean' ? params.fullPage : undefined,
+      captureProfile: params.captureProfile as Record<string, unknown> | undefined,
+    });
+    const visualReadyTimeoutMs = resolveScreenshotVisualReadyTimeoutMs(
+      params.captureProfile as Record<string, unknown> | undefined
+    );
+    let result = await this.captureScreenshot(sessionId, screenshotPath, {
+      target,
+      fullPage,
+      visualReadyTimeoutMs,
+    });
 
     try {
       this.cliRunner.assertNoCliError(result, 'Screenshot failed');
@@ -212,7 +227,7 @@ export class PlaywrightInspectionHandler {
 
   async inspectPageState(
     sessionId: string,
-    options?: { includeHtml?: boolean }
+    options?: { includeHtml?: boolean; maxHtmlChars?: number }
   ): Promise<BrowserPageStateDto> {
     await this.sessionManager.ensureSessionReady(sessionId);
     const session = this.sessionManager.getOrCreateSession(sessionId);
@@ -220,7 +235,11 @@ export class PlaywrightInspectionHandler {
       ? '(page.context().pages().length ? page.context().pages()[page.context().pages().length - 1] : page)'
       : 'page';
     const includeHtml = options?.includeHtml === true;
-    const maxHtmlChars = this.config.maxHtmlChars || 1_000_000;
+    const configuredMaxHtmlChars = this.config.maxHtmlChars || 1_000_000;
+    const maxHtmlChars =
+      typeof options?.maxHtmlChars === 'number' && Number.isFinite(options.maxHtmlChars) && options.maxHtmlChars > 0
+        ? Math.min(Math.floor(options.maxHtmlChars), configuredMaxHtmlChars)
+        : configuredMaxHtmlChars;
     const script = `async page => {
       const activePage = ${activePageExpr};
       await activePage.bringToFront().catch(() => {});
@@ -424,7 +443,12 @@ export class PlaywrightInspectionHandler {
 
     const shouldCaptureScreenshot = options?.captureScreenshot !== false;
     if (shouldCaptureScreenshot && !enriched.screenshot && enriched.command !== 'screenshot') {
-      const screenshot = await this.captureInlineScreenshot(sessionId).catch(() => undefined);
+      const fullPage = resolveScreenshotFullPage({ captureProfile: profile });
+      const visualReadyTimeoutMs = resolveScreenshotVisualReadyTimeoutMs(profile);
+      const screenshot = await this.captureInlineScreenshot(sessionId, {
+        fullPage,
+        visualReadyTimeoutMs,
+      }).catch(() => undefined);
       if (screenshot?.base64) {
         enriched.screenshot = screenshot.base64;
       }
@@ -586,11 +610,19 @@ export class PlaywrightInspectionHandler {
   }
 
   async captureInlineScreenshot(
-    sessionId: string
+    sessionId: string,
+    options?: {
+      fullPage?: boolean;
+      visualReadyTimeoutMs?: number;
+    }
   ): Promise<{ path: string; base64: string }> {
-    const attempt = async (): Promise<{ path: string; base64: string }> => {
+    const requestedFullPage = options?.fullPage === true;
+    const visualReadyTimeoutMs = options?.visualReadyTimeoutMs ?? 0;
+    const attempt = async (fullPage: boolean): Promise<{ path: string; base64: string }> => {
       const screenshotPath = path.join(this.config.artifactDir, `${sessionId}-${Date.now()}-auto.png`);
       const result = await this.captureScreenshot(sessionId, screenshotPath, {
+        fullPage,
+        visualReadyTimeoutMs,
         timeoutMs: this.config.cliAutoArtifactTimeoutMs,
       });
       this.cliRunner.assertNoCliError(result, 'Auto screenshot failed');
@@ -599,13 +631,14 @@ export class PlaywrightInspectionHandler {
     };
 
     try {
-      return await attempt();
+      return await attempt(requestedFullPage);
     } catch {
       await this.cliRunner.execCli(sessionId, [
         'run-code',
         'async page => { await page.waitForLoadState("domcontentloaded").catch(() => {}); await page.waitForTimeout(250).catch(() => {}); return "ready"; }',
       ]);
-      return attempt();
+      // Fall back to viewport capture if fullPage fails on an oversized/dynamic page.
+      return attempt(false);
     }
   }
 
@@ -622,15 +655,30 @@ export class PlaywrightInspectionHandler {
       }
 
       const metadata = await sharp(buffer).metadata();
-      const shouldResize =
-        (metadata.width || 0) > this.config.screenshotMaxDimension ||
-        (metadata.height || 0) > this.config.screenshotMaxDimension;
+      const width = metadata.width || 0;
+      const height = metadata.height || 0;
+      const maxDim = this.config.screenshotMaxDimension || 1600;
+      const maxAspectRatio = this.config.screenshotMaxAspectRatio || 2.5;
+      const maxFullPageHeight = this.config.screenshotMaxFullPageHeight || 8192;
+      const isUltraTall = width > 0 && height > width * maxAspectRatio;
 
       let pipeline = sharp(buffer, { failOn: 'none' }).flatten({ background: '#ffffff' });
-      if (shouldResize) {
+      if (isUltraTall) {
+        // Preserve readable horizontal width for tall full-page captures instead
+        // of squishing them into a narrow strip with fit: 'inside' on maxDim.
+        const targetWidth = Math.min(width, maxDim);
+        const scaledHeight = Math.round(height * (targetWidth / width));
+        if (scaledHeight > maxFullPageHeight) {
+          const cropHeight = Math.max(1, Math.min(height, Math.floor(maxFullPageHeight * (width / targetWidth))));
+          pipeline = pipeline.extract({ left: 0, top: 0, width, height: cropHeight });
+        }
+        if (width > targetWidth) {
+          pipeline = pipeline.resize({ width: targetWidth, withoutEnlargement: true });
+        }
+      } else if (width > maxDim || height > maxDim) {
         pipeline = pipeline.resize({
-          width: this.config.screenshotMaxDimension,
-          height: this.config.screenshotMaxDimension,
+          width: maxDim,
+          height: maxDim,
           fit: 'inside',
           withoutEnlargement: true,
         });
@@ -658,20 +706,28 @@ export class PlaywrightInspectionHandler {
       target?: string;
       fullPage?: boolean;
       timeoutMs?: number;
+      visualReadyTimeoutMs?: number;
     }
   ): Promise<CliExecResult> {
     const session = this.sessionManager.getOrCreateSession(sessionId);
     const target = options?.target;
     const fullPage = options?.fullPage === true;
     const timeoutMs = options?.timeoutMs ?? this.config.cliActionTimeoutMs;
+    const visualReadyTimeoutMs = options?.visualReadyTimeoutMs ?? 0;
     const activePageExpr = session.preferLatestTab
       ? '(page.context().pages().length ? page.context().pages()[page.context().pages().length - 1] : page)'
       : 'page';
+    const visualWaitSnippet = buildVisualReadyWaitSnippet(
+      activePageExpr,
+      visualReadyTimeoutMs,
+      fullPage
+    );
     const script = target
       ? `async page => {
           const activePage = ${activePageExpr};
           const locator = activePage.locator(${JSON.stringify(target)}).first();
           await locator.scrollIntoViewIfNeeded().catch(() => {});
+          ${visualWaitSnippet}
           await locator.screenshot({
             path: ${JSON.stringify(screenshotPath)},
             timeout: ${timeoutMs},
@@ -681,6 +737,7 @@ export class PlaywrightInspectionHandler {
       : `async page => {
           const activePage = ${activePageExpr};
           await activePage.bringToFront().catch(() => {});
+          ${visualWaitSnippet}
           await activePage.screenshot({
             path: ${JSON.stringify(screenshotPath)},
             fullPage: ${fullPage ? 'true' : 'false'},

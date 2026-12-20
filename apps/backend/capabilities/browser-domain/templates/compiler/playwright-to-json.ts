@@ -3,21 +3,46 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   TemplateJSON,
   TemplateStep,
-  Locator,
-  LocatorType,
-  ActionType,
   ParamsSchema,
   ParamSchema,
-  WaitType,
   ValidationResult,
 } from '../types/template.types';
 import { TemplateValidator } from '../validators/template.validator';
+import {
+  parseLocatorString,
+  parsePlaywrightScript,
+  ScriptParseDiagnostic,
+} from './playwright-script-ast.parser';
 
-interface ParsedAction {
-  action: ActionType;
-  locator?: Locator;
-  params?: Record<string, string | number>;
-  wait?: { type: WaitType; value: number | string };
+export const BROWSER_RECORDING_IR_VERSION = 'browser-recording-ir/v1';
+
+export interface CompiledExecutionPlan {
+  executionPlanVersion: typeof BROWSER_RECORDING_IR_VERSION;
+  backend: string;
+  runtimeSessionId: string;
+  commands: Array<Record<string, unknown>>;
+  templateSteps: TemplateStep[];
+  parameters: Array<{
+    name: string;
+    description: string;
+    required: boolean;
+  }>;
+  outputs: Array<{
+    name: string;
+    description: string;
+    location: string;
+    type?: 'string' | 'number' | 'boolean' | 'array' | 'object';
+  }>;
+  runtimeHints: Record<string, unknown>;
+  executionLimits: Record<string, unknown>;
+  trace: Record<string, unknown>;
+}
+
+export interface CompileScriptResult {
+  template: TemplateJSON;
+  validation: ValidationResult;
+  executionPlan: CompiledExecutionPlan;
+  diagnostics: ScriptParseDiagnostic[];
 }
 
 @Injectable()
@@ -28,15 +53,23 @@ export class PlaywrightCompiler {
     script: string,
     createdBy: string,
     intent?: string
-  ): { template: TemplateJSON; validation: ValidationResult } {
+  ): CompileScriptResult {
     if (!script || script.trim() === '') {
       throw new BadRequestException('Script cannot be empty');
     }
 
-    const actions = this.parseScript(script);
+    const { actions, diagnostics } = parsePlaywrightScript(script);
 
     if (actions.length === 0) {
-      throw new BadRequestException('No valid actions found in script');
+      const errorDetails = diagnostics
+        .map((d) => d.message)
+        .filter(Boolean)
+        .join('; ');
+      throw new BadRequestException(
+        errorDetails
+          ? `No valid actions found in script (${errorDetails})`
+          : 'No valid actions found in script'
+      );
     }
 
     const steps: TemplateStep[] = actions.map((action, index) => ({
@@ -45,6 +78,7 @@ export class PlaywrightCompiler {
       locator: action.locator,
       params: action.params,
       wait: action.wait,
+      assertions: action.assertions,
       on_fail: 'stop' as const,
       retry: { max_attempts: 3, delay_ms: 1000 },
     }));
@@ -75,170 +109,81 @@ export class PlaywrightCompiler {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         description,
-        intent: intent || undefined, // Store original intent for reference
+        intent: intent || undefined,
       },
     };
 
-    const validation = this.templateValidator.validate(template);
-    return { template, validation };
-  }
+    const baseValidation = this.templateValidator.validate(template);
+    const diagnosticErrors = diagnostics
+      .filter((d) => d.severity === 'error')
+      .map((d) => `[${d.code}] ${d.message}`);
+    const diagnosticWarnings = diagnostics
+      .filter((d) => d.severity === 'warning')
+      .map((d) => `[${d.code}] ${d.message}`);
 
-  private parseScript(script: string): ParsedAction[] {
-    const actions: ParsedAction[] = [];
-    const normalizedScript = this.normalizeScript(script);
-    let match: RegExpExecArray | null;
-
-    // page.click('locator')
-    const clickRegex = /page\.click\(['"]([^'"]+)['"]\)/g;
-    while ((match = clickRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'click',
-        locator: this.parseLocatorString(match[1]!),
-      });
-    }
-
-    // page.fill('locator', 'value')
-    const fillRegex = /page\.fill\(['"]([^'"]+)['"],\s*['"]([^'"]+)['"]\)/g;
-    while ((match = fillRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'fill',
-        locator: this.parseLocatorString(match[1]!),
-        params: { value: match[2]! },
-      });
-    }
-
-    // page.goto('url')
-    const navigateRegex = /page\.goto\(['"]([^'"]+)['"]\)/g;
-    while ((match = navigateRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'navigate',
-        params: { url: match[1]! },
-      });
-    }
-
-    // page.waitForTimeout(ms)
-    const waitTimeoutRegex = /page\.waitForTimeout\((\d+)\)/g;
-    while ((match = waitTimeoutRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'wait',
-        wait: { type: 'timeout' as WaitType, value: parseInt(match[1]!, 10) },
-      });
-    }
-
-    // page.waitForSelector('locator')
-    const waitVisibleRegex = /page\.waitForSelector\(['"]([^'"]+)['"]\)/g;
-    while ((match = waitVisibleRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'wait',
-        locator: this.parseLocatorString(match[1]!),
-        wait: { type: 'visible' as WaitType, value: match[1]! },
-      });
-    }
-
-    // page.selectOption('locator', 'value')
-    const selectRegex = /page\.selectOption\(['"]([^'"]+)['"],\s*['"]([^'"]+)['"]\)/g;
-    while ((match = selectRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'select',
-        locator: this.parseLocatorString(match[1]!),
-        params: { value: match[2]! },
-      });
-    }
-
-    // page.check('locator')
-    const checkRegex = /page\.check\(['"]([^'"]+)['"]\)/g;
-    while ((match = checkRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'check',
-        locator: this.parseLocatorString(match[1]!),
-      });
-    }
-
-    // page.screenshot()
-    const screenshotRegex = /page\.screenshot\([^)]*\)/g;
-    while ((match = screenshotRegex.exec(normalizedScript)) !== null) {
-      actions.push({ action: 'screenshot' });
-    }
-
-    // page.locator('...').click()
-    const locatorClickRegex = /page\.locator\(['"]([^'"]+)['"]\)\.click\(\)/g;
-    while ((match = locatorClickRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'click',
-        locator: this.parseLocatorString(match[1]!),
-      });
-    }
-
-    // page.locator('...').fill('value')
-    const locatorFillRegex = /page\.locator\(['"]([^'"]+)['"]\)\.fill\(['"]([^'"]+)['"]\)/g;
-    while ((match = locatorFillRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: 'fill',
-        locator: this.parseLocatorString(match[1]!),
-        params: { value: match[2]! },
-      });
-    }
-
-    // page.getByRole('role', {name: 'text'}).action()
-    const getByRoleRegex =
-      /page\.getByRole\(['"]([^'"]+)['"](?:,\s*\{[^}]*name:\s*['"]([^'"]+)['"][^}]*\})?\)\.(\w+)\(\)/g;
-    while ((match = getByRoleRegex.exec(normalizedScript)) !== null) {
-      const roleValue = match[2] ? `${match[1]}[name="${match[2]}"]` : match[1]!;
-      actions.push({
-        action: this.mapPlaywrightMethod(match[3]!),
-        locator: { type: 'role' as LocatorType, value: roleValue },
-      });
-    }
-
-    // page.getByText('text').action()
-    const getByTextRegex = /page\.getByText\(['"]([^'"]+)['"]\)\.(\w+)\(\)/g;
-    while ((match = getByTextRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: this.mapPlaywrightMethod(match[2]!),
-        locator: { type: 'text' as LocatorType, value: match[1]! },
-      });
-    }
-
-    // page.getByTestId('test-id').action()
-    const getByTestIdRegex = /page\.getByTestId\(['"]([^'"]+)['"]\)\.(\w+)\(\)/g;
-    while ((match = getByTestIdRegex.exec(normalizedScript)) !== null) {
-      actions.push({
-        action: this.mapPlaywrightMethod(match[2]!),
-        locator: { type: 'test-id' as LocatorType, value: match[1]! },
-      });
-    }
-
-    return actions;
-  }
-
-  private parseLocatorString(locatorStr: string): Locator {
-    if (locatorStr.startsWith('role=')) return { type: 'role', value: locatorStr.substring(5) };
-    if (locatorStr.startsWith('text=')) return { type: 'text', value: locatorStr.substring(5) };
-    if (locatorStr.startsWith('data-testid='))
-      return { type: 'test-id', value: locatorStr.substring(11) };
-    if (locatorStr.startsWith('//') || locatorStr.startsWith('./'))
-      return { type: 'xpath', value: locatorStr };
-    if (locatorStr.startsWith('#') || locatorStr.startsWith('.') || locatorStr.startsWith('['))
-      return { type: 'css', value: locatorStr };
-    return { type: 'text', value: locatorStr };
-  }
-
-  private mapPlaywrightMethod(method: string): ActionType {
-    const methodMap: Record<string, ActionType> = {
-      click: 'click',
-      fill: 'fill',
-      check: 'check',
-      selectOption: 'select',
+    const errors = [...baseValidation.errors, ...diagnosticErrors];
+    const warnings = [...baseValidation.warnings, ...diagnosticWarnings];
+    const validation: ValidationResult = {
+      valid: errors.length === 0,
+      errors,
+      warnings,
     };
-    return methodMap[method] || 'click';
+
+    const executionPlan = this.buildExecutionPlan(template);
+
+    return { template, validation, executionPlan, diagnostics };
   }
 
-  private normalizeScript(script: string): string {
-    return script
-      .replace(/\/\*[\s\S]*?\*\//g, '') // Remove block comments
-      .replace(/await\s+/g, '') // Remove await keywords
-      .replace(/\s+/g, ' ') // Normalize whitespace
-      .trim();
+  private buildExecutionPlan(template: TemplateJSON): CompiledExecutionPlan {
+    const commands = template.steps.map((step) => ({
+      stepId: step.step_id,
+      tool: step.action,
+      params: {
+        ...(step.params || {}),
+        ...(step.wait ? { wait: step.wait } : {}),
+        ...(step.locator ? { target: step.locator.value } : {}),
+      },
+      ...(step.locator ? { locator: step.locator } : {}),
+      ...(step.assertions?.length ? { assertions: step.assertions } : {}),
+    }));
+
+    const requiredSet = new Set(template.params_schema.required || []);
+    const parameters = Object.entries(template.params_schema.properties || {}).map(
+      ([name, schema]) => ({
+        name,
+        description: schema.description || `Parameter ${name}`,
+        required: requiredSet.has(name) || Boolean(schema.required),
+      })
+    );
+
+    return {
+      executionPlanVersion: BROWSER_RECORDING_IR_VERSION,
+      backend: 'playwright-sdk',
+      runtimeSessionId: 'template-compile-preview',
+      commands,
+      templateSteps: template.steps,
+      parameters,
+      outputs: [],
+      runtimeHints: {
+        sourceType: 'template_compiler',
+        parameterMode: 'collected_only',
+        fixedPlan: true,
+        templateId: template.id,
+        templateVersion: template.version,
+      },
+      executionLimits: {
+        maxCommandCount: commands.length,
+        hasLoop: false,
+      },
+      trace: {},
+    };
+  }
+
+  /**
+   * Kept for callers/subclasses needing standalone locator string normalization.
+   */
+  parseLocatorString(locatorStr: string) {
+    return parseLocatorString(locatorStr);
   }
 
   private extractTemplateName(script: string): string | null {

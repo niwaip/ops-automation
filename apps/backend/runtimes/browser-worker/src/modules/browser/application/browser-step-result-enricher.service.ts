@@ -1,5 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import * as fs from 'node:fs';
 import { ExecuteStepDto, ExecuteStepResultDto } from '../../../dto/worker.dto';
 import { BrowserPostActionStateService } from './browser-post-action-state.service';
 import { BrowserStepEvidenceCollectorService } from './browser-step-evidence-collector.service';
@@ -64,13 +63,6 @@ export class BrowserStepResultEnricherService {
         this.logger.log(
           `Enrich step ${input.dto.stepId}: htmlLen=${html?.length || 0}, profile=${captureProfile.profile}, extractedLen=${extracted.text.length}, method=${extracted.method}, confidence=${extracted.confidence}, qualityPassed=${contentQuality.passed}, qualityDetails=${JSON.stringify(contentQuality)}, extractedTextSample=${JSON.stringify(extracted.text.slice(0, 300))}`
         );
-        try {
-          if (html) {
-        fs.writeFileSync('/tmp/last-enrich-html.html', html);
-          }
-        } catch {
-          // Debug output is best-effort.
-        }
         output.contentQuality = contentQuality;
         if (extracted.text && postAction.pageState?.pageUrl) {
           const mainContentRequested =
@@ -105,10 +97,12 @@ export class BrowserStepResultEnricherService {
       mainContentRequested &&
       (isNavigationAction || Boolean((input.dto.captureProfile as any)?.quality)) &&
       contentQuality?.passed === false;
+    const priorEvidence = input.result.postCheck?.evidence || [];
     const postCheck = contentQuality
       ? {
           ...(postAction.postCheck || { inspected: true, evidence: [] }),
           evidence: [
+            ...priorEvidence,
             ...(postAction.postCheck?.evidence || []),
             {
               code: 'main_content_chars',
@@ -124,10 +118,24 @@ export class BrowserStepResultEnricherService {
             },
           ],
         }
-      : postAction.postCheck;
+      : priorEvidence.length > 0
+        ? {
+            ...(postAction.postCheck || { inspected: true, evidence: [] }),
+            evidence: [...priorEvidence, ...(postAction.postCheck?.evidence || [])],
+          }
+        : postAction.postCheck;
+    const mergedArtifacts = [
+      ...(input.result.artifacts || []),
+      ...(evidence.artifacts || []),
+    ];
+    const preservedExecutionState =
+      input.result.executionState === 'ambiguous'
+        ? 'ambiguous'
+        : postAction.executionState;
     return {
       ...input.result,
       ...postAction,
+      ...(preservedExecutionState ? { executionState: preservedExecutionState } : {}),
       ...(contentQualityFailed && input.result.success
         ? {
             success: false,
@@ -138,7 +146,7 @@ export class BrowserStepResultEnricherService {
         : {}),
       ...(postCheck ? { postCheck } : {}),
       output,
-      artifacts: evidence.artifacts,
+      artifacts: mergedArtifacts,
       warningCodes: [
         ...(input.result.warningCodes || []),
         ...(postAction.warningCodes || []),

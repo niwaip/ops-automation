@@ -241,7 +241,12 @@ export class PlaywrightPageReader {
             return scope.locator(expr);
           };
           const readLocatorText = async (scope) => {
-            const locator = resolveLocator(scope, ${JSON.stringify(selector)}).first();
+            const rawLocator = resolveLocator(scope, ${JSON.stringify(selector)});
+            if (method === 'count') {
+              const total = await rawLocator.count().catch(() => 0);
+              return total > 0 ? String(total) : null;
+            }
+            const locator = rawLocator.first();
             const count = await locator.count().catch(() => 0);
             if (!count) {
               return null;
@@ -263,6 +268,9 @@ export class PlaywrightPageReader {
           if (text === null) {
             if (method === 'visible') {
               return 'false';
+            }
+            if (method === 'count') {
+              return '0';
             }
             return '';
           }

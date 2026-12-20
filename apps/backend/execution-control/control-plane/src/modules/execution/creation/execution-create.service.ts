@@ -212,7 +212,12 @@ export class ExecutionCreateService {
             skillVersion: publishedComposition.skillVersion,
             outputNames: publishedComposition.outputNames,
           },
-          objective: typeof resolvedDto.input?.objective === 'string' ? resolvedDto.input.objective : undefined,
+          objective:
+            typeof resolvedDto.input?.objective === 'string' && resolvedDto.input.objective.trim()
+              ? resolvedDto.input.objective.trim()
+              : typeof resolvedDto.input?.prompt === 'string' && resolvedDto.input.prompt.trim()
+                ? resolvedDto.input.prompt.trim()
+                : undefined,
           composition: publishedComposition.composition,
         });
         return this.createDeterministicExecution(

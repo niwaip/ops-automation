@@ -25,6 +25,8 @@ import { BrowserStepRecoveryService } from './application/browser-step-recovery.
 
 @Injectable()
 export class BrowserService implements OnModuleDestroy {
+  private readonly activeStepControllers = new Map<string, Set<AbortController>>();
+
   constructor(
     private readonly browserSessionService: BrowserSessionService,
     private readonly browserCommandService: BrowserCommandService,
@@ -76,44 +78,90 @@ export class BrowserService implements OnModuleDestroy {
     await this.browserSessionService.resetBrowser(options);
   }
 
-  async executeStep(dto: ExecuteStepDto): Promise<ExecuteStepResultDto> {
+  async executeStep(dto: ExecuteStepDto, externalSignal?: AbortSignal): Promise<ExecuteStepResultDto> {
+    const controller = new AbortController();
+    const sessionKey = dto.runtimeSessionId || 'default';
+    let controllerSet = this.activeStepControllers.get(sessionKey);
+    if (!controllerSet) {
+      controllerSet = new Set();
+      this.activeStepControllers.set(sessionKey, controllerSet);
+    }
+    controllerSet.add(controller);
+
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal?.aborted) {
+      controller.abort();
+    } else {
+      externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     const maxAttempts = this.browserStepRecoveryService.resolveMaxAttempts(dto);
     let attempt = 0;
     let currentResult!: ExecuteStepResultDto;
 
-    while (attempt < maxAttempts) {
-      attempt += 1;
-      const stepStartedAt =
-        (dto as any).startedAt || (dto as any).attemptedAt || new Date().toISOString();
-      const attemptDto = {
-        ...dto,
-        attempt: (dto.attempt || 1) + attempt - 1,
-        startedAt: stepStartedAt,
-        attemptedAt: stepStartedAt,
-      };
-      const rawResult = await this.browserCommandService.executeStep(attemptDto);
-      // Content extraction is intentionally independent from P0 artifact
-      // normalization. A recorder may opt into a capture profile without
-      // changing the legacy artifact presentation during the rollout.
-      currentResult =
-        process.env.BROWSER_NORMALIZED_ARTIFACTS_ENABLED === 'false' &&
-        process.env.BROWSER_CONTENT_EXTRACTION_ENABLED === 'false'
-          ? rawResult
-          : await this.browserStepResultEnricherService.enrich({
-              dto: attemptDto,
-              result: rawResult,
-              inspect: () =>
-                this.browserCommandService.inspectState({
-                  runtimeSessionId: dto.runtimeSessionId,
-                  backend: dto.backend,
-                }),
-            });
+    try {
+      while (attempt < maxAttempts) {
+        attempt += 1;
+        const stepStartedAt =
+          (dto as any).startedAt || (dto as any).attemptedAt || new Date().toISOString();
+        const attemptDto = {
+          ...dto,
+          attempt: (dto.attempt || 1) + attempt - 1,
+          startedAt: stepStartedAt,
+          attemptedAt: stepStartedAt,
+        };
+        const rawResult = await this.browserCommandService.executeStep(attemptDto, controller.signal);
+        // Content extraction is intentionally independent from P0 artifact
+        // normalization. A recorder may opt into a capture profile without
+        // changing the legacy artifact presentation during the rollout.
+        currentResult =
+          process.env.BROWSER_NORMALIZED_ARTIFACTS_ENABLED === 'false' &&
+          process.env.BROWSER_CONTENT_EXTRACTION_ENABLED === 'false'
+            ? rawResult
+            : await this.browserStepResultEnricherService.enrich({
+                dto: attemptDto,
+                result: rawResult,
+                inspect: () =>
+                  this.browserCommandService.inspectState({
+                    runtimeSessionId: dto.runtimeSessionId,
+                    backend: dto.backend,
+                  }),
+              });
 
-      if (!this.browserStepRecoveryService.shouldRetry(dto, currentResult, attempt)) break;
-      await this.browserStepRecoveryService.waitBeforeRetry(dto);
+        if (controller.signal.aborted) break;
+        if (!this.browserStepRecoveryService.shouldRetry(dto, currentResult, attempt)) break;
+        await this.browserStepRecoveryService.waitBeforeRetry(dto);
+      }
+
+      return this.browserStepRecoveryService.withRecoveryEvidence(currentResult, attempt);
+    } finally {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      controllerSet.delete(controller);
+      if (controllerSet.size === 0) {
+        this.activeStepControllers.delete(sessionKey);
+      }
     }
+  }
 
-    return this.browserStepRecoveryService.withRecoveryEvidence(currentResult, attempt);
+  async cancelExecution(options: {
+    runtimeSessionId: string;
+    backend?: BrowserExecutionBackend;
+    reason?: string;
+  }): Promise<{ cancelled: boolean; abortedRequests: number }> {
+    const controllers = this.activeStepControllers.get(options.runtimeSessionId);
+    const abortedRequests = controllers ? controllers.size : 0;
+    if (controllers) {
+      for (const controller of controllers) {
+        controller.abort();
+      }
+      this.activeStepControllers.delete(options.runtimeSessionId);
+    }
+    await this.browserCommandService.cancel(
+      options.runtimeSessionId,
+      options.backend,
+      options.reason
+    );
+    return { cancelled: true, abortedRequests };
   }
 
   async inspectState(dto: InspectBrowserStateDto): Promise<BrowserPageStateDto> {

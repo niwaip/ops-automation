@@ -36,10 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # noVNC and websockify
     novnc \
     websockify \
-    # Chrome dependencies
-    wget \
+    # Chrome dependencies (minimal runtime set)
     curl \
-    gnupg \
     ca-certificates \
     fonts-liberation \
     libappindicator3-1 \
@@ -74,19 +72,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrender1 \
     libxss1 \
     libxtst6 \
-    lsb-release \
-    xdg-utils \
     # Chinese fonts support
     fonts-noto-cjk \
     # Utils
     python3 \
     python3-pip \
-    net-tools \
     procps \
     gosu \
     socat \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install Python Playwright for AI control mode (use China mirror)
 RUN pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
@@ -104,7 +99,8 @@ RUN CHROMIUM_DIR=$(ls -d /root/.cache/ms-playwright/chromium-* 2>/dev/null | hea
     ln -sf /opt/chromium/chrome /usr/bin/google-chrome && \
     chmod +x "$CHROME_BIN" /opt/chromium/chrome && \
     chmod -R a+rx /opt/chromium && \
-    ln -sf /opt/chromium /root/.cache/ms-playwright/chromium-$(basename "${CHROMIUM_DIR}" | sed 's/chromium-//')
+    ln -sf /opt/chromium /root/.cache/ms-playwright/chromium-$(basename "${CHROMIUM_DIR}" | sed 's/chromium-//') && \
+    rm -rf /root/.cache/pip /tmp/*
 
 # Create non-root user for Chrome and required directories
 RUN useradd -m -s /bin/bash chrome \

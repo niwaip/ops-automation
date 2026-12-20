@@ -16,13 +16,13 @@ class CodegenHandler(BaseHTTPRequestHandler):
         print(f"[HTTP] {args[0]}")
 
     def send_json(self, data, status=200):
-        response = json.dumps(data)
+        response_bytes = json.dumps(data).encode('utf-8')
         self.send_response(status)
-        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Content-Length', len(response))
+        self.send_header('Content-Length', str(len(response_bytes)))
         self.end_headers()
-        self.wfile.write(response.encode())
+        self.wfile.write(response_bytes)
 
     def do_GET(self):
         parsed = urlparse(self.path)

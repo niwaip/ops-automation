@@ -167,7 +167,11 @@ export class RecorderService implements OnModuleDestroy {
 
       try {
         const script = await this.getScript(session.codegenBaseUrl);
-        if (script && script !== session.script) {
+        if (
+          script &&
+          script.trim() !== '// No script generated yet' &&
+          script !== session.script
+        ) {
           session.script = script;
           this.logger.log(`Script updated for session ${sessionId}`);
           // Emit event for real-time updates
@@ -207,10 +211,10 @@ export class RecorderService implements OnModuleDestroy {
     });
   }
 
-  async stopBrowser(sessionId: string): Promise<void> {
+  async stopBrowser(sessionId: string): Promise<string> {
     const session = this.sessions.get(sessionId);
     if (!session) {
-      return;
+      return '';
     }
 
     this.logger.log(`Stopping codegen for session ${sessionId}`);
@@ -222,6 +226,7 @@ export class RecorderService implements OnModuleDestroy {
     }
 
     // Stop codegen via API and get final script
+    let finalScript = session.script || '';
     try {
       const result = await new Promise<any>((resolve, reject) => {
         const req = http.get(`${session.codegenBaseUrl}/stop`, (res) => {
@@ -242,7 +247,12 @@ export class RecorderService implements OnModuleDestroy {
         });
       });
 
-      if (result.script) {
+      if (
+        typeof result.script === 'string' &&
+        result.script.trim() &&
+        result.script.trim() !== '// No script generated yet'
+      ) {
+        finalScript = result.script;
         session.script = result.script;
         this.logger.log(`Final script received: ${session.script.length} chars`);
       }
@@ -252,15 +262,15 @@ export class RecorderService implements OnModuleDestroy {
 
     session.status = 'stopped';
     this.sessions.delete(sessionId);
+    return finalScript;
   }
 
   async stopTakeoverRecording(
     runtimeSessionId: string
   ): Promise<{ rawScript: string; recordedAt: string }> {
-    const sessionBeforeStop = this.sessions.get(runtimeSessionId);
-    await this.stopBrowser(runtimeSessionId);
+    const finalScript = await this.stopBrowser(runtimeSessionId);
     return {
-      rawScript: sessionBeforeStop?.script || '',
+      rawScript: finalScript,
       recordedAt: new Date().toISOString(),
     };
   }

@@ -20,6 +20,25 @@ export function inferTemplateLocatorType(value: string): string {
   return 'text';
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function toSafeRegexSource(rawPattern: string): string {
+  try {
+    new RegExp(rawPattern, 'i');
+    return rawPattern;
+  } catch {
+    return escapeRegExp(rawPattern);
+  }
+}
+
+function isSupportedManualInterventionBehavior(
+  behavior: RecorderManualInterventionRecord['behavior']
+): boolean {
+  return behavior === 'optional_takeover_if_present' || behavior === 'stop_if_present';
+}
+
 export function appendOptionalManualInterventionStepsForIndex(
   templateSteps: TemplateStepArtifactLike[],
   session: SessionLike,
@@ -29,7 +48,7 @@ export function appendOptionalManualInterventionStepsForIndex(
 ): void {
   const interventions = (session.manualInterventions || []).filter(
     (item) =>
-      item.behavior === 'optional_takeover_if_present' &&
+      isSupportedManualInterventionBehavior(item.behavior) &&
       item.startCommandIndex === commandIndex &&
       !consumedManualInterventionIds.has(item.id)
   );
@@ -45,28 +64,34 @@ export function appendOptionalManualInterventionStepsForIndex(
       item.label,
       plan,
       `manual_checkpoint_${commandIndex}_${interventionIndex}`,
-      nextStepId
+      nextStepId,
+      item.behavior === 'stop_if_present' ? 'stop' : 'takeover'
     );
     consumedManualInterventionIds.add(item.id);
   });
 }
 
 export function buildOptionalManualInterventionPlan(
-  item: Pick<RecorderManualInterventionRecord, 'label' | 'signal'>
+  item: Pick<RecorderManualInterventionRecord, 'label' | 'signal' | 'behavior'>
 ): OptionalManualInterventionPlan | null {
   const normalizedLabel = item.label.trim();
   if (!normalizedLabel) {
     return null;
   }
+  const isStopBehavior = item.behavior === 'stop_if_present';
   return {
     ...(item.signal ? { signal: item.signal } : {}),
     ...(!item.signal
       ? {
-          pattern: normalizedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+          pattern: escapeRegExp(normalizedLabel),
         }
       : {}),
-    description: `如果页面出现${normalizedLabel}提示，则暂停自动执行并等待人工介入`,
-    takeoverReason: `检测到${normalizedLabel}提示，请人工介入后继续执行`,
+    description: isStopBehavior
+      ? `如果页面出现${normalizedLabel}提示，则停止自动执行`
+      : `如果页面出现${normalizedLabel}提示，则暂停自动执行并等待人工介入`,
+    takeoverReason: isStopBehavior
+      ? `检测到${normalizedLabel}提示，按配置停止自动执行`
+      : `检测到${normalizedLabel}提示，请人工介入后继续执行`,
   };
 }
 
@@ -75,8 +100,8 @@ export function appendInitialOptionalManualInterventionPrechecks(
   session: SessionLike,
   nextStepId: () => string
 ): void {
-  const interventions = (session.manualInterventions || []).filter(
-    (item) => item.behavior === 'optional_takeover_if_present'
+  const interventions = (session.manualInterventions || []).filter((item) =>
+    isSupportedManualInterventionBehavior(item.behavior)
   );
 
   interventions.forEach((item, index) => {
@@ -89,7 +114,8 @@ export function appendInitialOptionalManualInterventionPrechecks(
       item.label,
       plan,
       `manual_precheck_${index}`,
-      nextStepId
+      nextStepId,
+      item.behavior === 'stop_if_present' ? 'stop' : 'takeover'
     );
   });
 }
@@ -99,7 +125,8 @@ export function appendOptionalManualInterventionCheckpoint(
   label: string,
   plan: OptionalManualInterventionPlan,
   outputVarPrefix: string,
-  nextStepId: () => string
+  nextStepId: () => string,
+  onMismatch: 'takeover' | 'stop' = 'takeover'
 ): void {
   if (plan.signal) {
     const signalOutputVar = `${outputVarPrefix}_signal`;
@@ -135,14 +162,18 @@ export function appendOptionalManualInterventionCheckpoint(
           selector: 'body',
           method: 'innerText',
           max_length: 12000,
+          only_when_empty: signalOutputVar,
         },
         output_var: fallbackOutputVar,
         description: `检查是否出现${label}提示`,
       });
     }
     const expectedValue = (plan.signal.expectedValue || '').trim().toLowerCase();
-    const fallbackCondition = plan.signal.fallbackPattern
-      ? ` return !/${plan.signal.fallbackPattern}/i.test(String(ctx.${fallbackOutputVar} || "")); `
+    const safeFallbackPattern = plan.signal.fallbackPattern
+      ? toSafeRegexSource(plan.signal.fallbackPattern)
+      : undefined;
+    const fallbackCondition = safeFallbackPattern
+      ? ` return !new RegExp(${JSON.stringify(safeFallbackPattern)}, "i").test(String(ctx.${fallbackOutputVar} || "")); `
       : ' return true; ';
     templateSteps.push({
       step_id: nextStepId(),
@@ -150,7 +181,7 @@ export function appendOptionalManualInterventionCheckpoint(
       branch: {
         condition_fn: `(ctx) => { const signalValue = String(ctx.${signalOutputVar} || "").trim().toLowerCase(); if (signalValue) { return signalValue !== ${JSON.stringify(expectedValue)}; }${fallbackCondition}}`,
         on_match: 'continue',
-        on_mismatch: 'takeover',
+        on_mismatch: onMismatch,
         takeover_reason: plan.takeoverReason,
         description: plan.description,
       },
@@ -163,6 +194,7 @@ export function appendOptionalManualInterventionCheckpoint(
   if (!pattern) {
     return;
   }
+  const safePattern = toSafeRegexSource(pattern);
   templateSteps.push({
     step_id: nextStepId(),
     action: 'read_value',
@@ -182,9 +214,9 @@ export function appendOptionalManualInterventionCheckpoint(
     step_id: nextStepId(),
     action: 'branch',
     branch: {
-      condition_fn: `(ctx) => !/${pattern}/i.test(String(ctx.${outputVarPrefix} || ""))`,
+      condition_fn: `(ctx) => !new RegExp(${JSON.stringify(safePattern)}, "i").test(String(ctx.${outputVarPrefix} || ""))`,
       on_match: 'continue',
-      on_mismatch: 'takeover',
+      on_mismatch: onMismatch,
       takeover_reason: plan.takeoverReason,
       description: plan.description,
     },

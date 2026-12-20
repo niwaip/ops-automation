@@ -20,10 +20,13 @@ export type BrowserPageReadinessResult = {
 
 type ScriptExecutor = (script: string) => Promise<string>;
 
+const SEARCH_ACTIONS = new Set(['search', 'smart_search']);
+
 const PAGE_CHANGING_ACTIONS = new Set([
   'goto',
   'navigate',
   'click',
+  'search',
   'smart_search',
   'click_result',
   'switch_latest_tab',
@@ -41,7 +44,7 @@ export class BrowserPageReadinessService {
       return { ready: true, required: false, reason: 'not_applicable' };
     }
 
-    const policy = this.resolvePolicy(input.captureProfile);
+    const policy = this.resolvePolicy(input.captureProfile, input.action);
     const raw = await input.execute(this.buildScript(policy));
     const parsed = this.parseResult(raw);
     return {
@@ -52,14 +55,42 @@ export class BrowserPageReadinessService {
   }
 
   resolvePolicy(
-    captureProfile?: Record<string, unknown>
+    captureProfile?: Record<string, unknown>,
+    action?: string
   ): Required<Omit<BrowserPageReadinessPolicy, 'selector'>> & { selector?: string } {
     const readiness = asRecord(captureProfile?.readiness);
     const selector = nonEmptyString(readiness?.selector);
+    const isSearchAction = Boolean(action && SEARCH_ACTIONS.has(action));
+    const defaultTimeoutMs = boundedInteger(
+      isSearchAction
+        ? process.env.BROWSER_READINESS_SEARCH_TIMEOUT_MS
+        : process.env.BROWSER_READINESS_TIMEOUT_MS,
+      isSearchAction ? 2_500 : 8_000,
+      500,
+      60_000
+    );
+    const defaultStableMs = boundedInteger(
+      process.env.BROWSER_READINESS_STABLE_MS,
+      250,
+      0,
+      10_000
+    );
+    const defaultWaitUntil =
+      process.env.BROWSER_READINESS_WAIT_UNTIL === 'domcontentloaded'
+        ? 'domcontentloaded'
+        : 'networkidle';
+    const resolvedWaitUntil =
+      readiness?.waitUntil === 'domcontentloaded'
+        ? 'domcontentloaded'
+        : readiness?.waitUntil === 'networkidle'
+          ? 'networkidle'
+          : isSearchAction && !selector
+            ? 'domcontentloaded'
+            : defaultWaitUntil;
     return {
-      waitUntil: readiness?.waitUntil === 'domcontentloaded' ? 'domcontentloaded' : 'networkidle',
-      timeoutMs: boundedInteger(readiness?.timeoutMs, 8_000, 500, 60_000),
-      stableMs: boundedInteger(readiness?.stableMs, 250, 0, 10_000),
+      waitUntil: resolvedWaitUntil,
+      timeoutMs: boundedInteger(readiness?.timeoutMs, defaultTimeoutMs, 500, 60_000),
+      stableMs: boundedInteger(readiness?.stableMs, defaultStableMs, 0, 10_000),
       minCount: boundedInteger(readiness?.minCount, 1, 1, 10_000),
       ...(selector ? { selector } : {}),
     };

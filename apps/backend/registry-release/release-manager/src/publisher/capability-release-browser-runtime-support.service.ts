@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import * as vm from 'vm';
 import axios from 'axios';
 import { BrowserRecordingRuntimeStep } from '../compiler/browser-recording-runtime.types';
 import { CapabilityReleaseBrowserSessionBrokerService } from './capability-release-browser-session-broker.service';
@@ -70,13 +71,39 @@ export class CapabilityReleaseBrowserRuntimeSupportService {
     return current;
   }
 
+  private static readonly FORBIDDEN_CONDITION_IDENTIFIERS =
+    /\b(process|global|globalThis|require|module|exports|import|eval|Function|constructor|__proto__|prototype|Reflect|Proxy|fetch|setTimeout|setInterval|Buffer|child_process)\b/;
+
+  private isSafeConditionExpression(expr: string): boolean {
+    const stripped = expr
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
+      .replace(/`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '');
+    return !CapabilityReleaseBrowserRuntimeSupportService.FORBIDDEN_CONDITION_IDENTIFIERS.test(
+      stripped
+    );
+  }
+
+  private runConditionInSandbox(code: string, inputJson: string): unknown {
+    const sandbox = Object.create(null) as Record<string, unknown>;
+    sandbox.__inputJson = inputJson;
+    const context = vm.createContext(sandbox, {
+      codeGeneration: { strings: false, wasm: false },
+    });
+    return vm.runInContext(code, context, { timeout: 50 });
+  }
+
   evaluateLoopStopCondition(conditionFn: string, value: unknown): boolean {
     try {
-      const evaluator = new Function(
-        'value',
-        `const fn = (value) => ${conditionFn}; return fn(value);`
-      ) as (input: unknown) => unknown;
-      return Boolean(evaluator(value));
+      if (!this.isSafeConditionExpression(conditionFn)) {
+        throw new Error('Unsafe identifier in loop stop condition');
+      }
+      const serialized = JSON.stringify(value ?? null);
+      return Boolean(
+        this.runConditionInSandbox(
+          `(function() { "use strict"; const value = JSON.parse(__inputJson); const fn = (value) => ${conditionFn}; return Boolean(fn(value)); })()`,
+          serialized
+        )
+      );
     } catch {
       if (typeof value === 'number') {
         return value === 0;
@@ -101,11 +128,19 @@ export class CapabilityReleaseBrowserRuntimeSupportService {
     }
 
     try {
-      const evaluator = new Function(
-        'ctx',
-        `const fn = ${branch.conditionFn}; return fn(ctx);`
-      ) as (ctx: Record<string, unknown>) => unknown;
-      const matched = Boolean(evaluator(variables));
+      if (!this.isSafeConditionExpression(branch.conditionFn)) {
+        return {
+          outcome: 'stop',
+          error: '执行条件表达式被拒绝: 包含不安全标识符',
+        };
+      }
+      const serialized = JSON.stringify(variables ?? {});
+      const matched = Boolean(
+        this.runConditionInSandbox(
+          `(function() { "use strict"; const ctx = JSON.parse(__inputJson); const fn = (${branch.conditionFn}); if (typeof fn !== "function") { return false; } return Boolean(fn(ctx)); })()`,
+          serialized
+        )
+      );
       const outcome = matched ? branch.onMatch : branch.onMismatch;
 
       if (outcome === 'continue') {
@@ -124,9 +159,10 @@ export class CapabilityReleaseBrowserRuntimeSupportService {
       return {
         outcome: 'takeover',
         takeover: true,
-        error: branch.takeoverReason || '条件不满足，需要人工接管',
+        error: branch.takeoverReason || (matched ? '条件成立，需要人工接管' : '条件不满足，需要人工接管'),
         message: branch.description || '条件分歧触发人工接管',
-        takeoverReason: branch.takeoverReason || '条件不满足，需要人工接管',
+        takeoverReason:
+          branch.takeoverReason || (matched ? '条件成立，需要人工接管' : '条件不满足，需要人工接管'),
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

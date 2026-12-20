@@ -170,6 +170,16 @@ CHROME_COMMON_ARGS=(
     --disable-background-timer-throttling
     --disable-backgrounding-occluded-windows
     --disable-renderer-backgrounding
+    --disable-background-networking
+    --disable-sync
+    --disable-extensions
+    --disable-component-update
+    --disable-default-apps
+    --disable-breakpad
+    --metrics-recording-only
+    --mute-audio
+    --force-prefers-reduced-motion
+    --renderer-process-limit=${CHROME_RENDERER_LIMIT:-2}
     --ignore-certificate-errors
     --allow-insecure-localhost
     --disable-client-side-phishing-detection

@@ -1065,4 +1065,56 @@ describe('BrowserCommandService', () => {
     );
   });
 
+  it('preserves full path, query, and hash when URL contains a known site keyword', async () => {
+    const service = createService();
+
+    const fullHttpsResult = await service.parseCommand({
+      input: '打开 https://github.com/colonelpanic8/freefall',
+    });
+    expect(fullHttpsResult.success).toBe(true);
+    expect(fullHttpsResult.commands).toEqual([
+      {
+        tool: 'navigate',
+        params: { url: 'https://github.com/colonelpanic8/freefall' },
+        description: '导航到 https://github.com/colonelpanic8/freefall',
+      },
+    ]);
+
+    const schemelessDomainResult = await service.parseCommand({
+      input: '打开 github.com/colonelpanic8/freefall',
+    });
+    expect(schemelessDomainResult.success).toBe(true);
+    expect(schemelessDomainResult.commands).toEqual([
+      {
+        tool: 'navigate',
+        params: { url: 'https://github.com/colonelpanic8/freefall' },
+        description: '导航到 github.com/colonelpanic8/freefall',
+      },
+    ]);
+
+    const embeddedKeywordResult = await service.parseCommand({
+      input: '打开 https://example.com/my-github-repo?tab=1#readme',
+    });
+    expect(embeddedKeywordResult.success).toBe(true);
+    expect(embeddedKeywordResult.commands).toEqual([
+      {
+        tool: 'navigate',
+        params: { url: 'https://example.com/my-github-repo?tab=1#readme' },
+        description: '导航到 https://example.com/my-github-repo?tab=1#readme',
+      },
+    ]);
+
+    const exactAliasResult = await service.parseCommand({
+      input: '打开 github',
+    });
+    expect(exactAliasResult.success).toBe(true);
+    expect(exactAliasResult.commands).toEqual([
+      {
+        tool: 'navigate',
+        params: { url: 'https://github.com' },
+        description: '导航到 github',
+      },
+    ]);
+  });
+
 });

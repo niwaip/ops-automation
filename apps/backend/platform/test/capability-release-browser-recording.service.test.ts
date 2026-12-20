@@ -3,6 +3,13 @@ import { BrowserRecordingRuntimeLoopPlannerService } from '../../registry-releas
 import { BrowserRecordingRuntimePlannerService } from '../../registry-release/release-manager/src/compiler/browser-recording-runtime-planner.service';
 import { BrowserRecordingRuntimeStepBuilderService } from '../../registry-release/release-manager/src/compiler/browser-recording-runtime-step-builder.service';
 import { CapabilityReleaseBrowserRecordingService } from '../../registry-release/release-manager/src/compiler/capability-release-browser-recording.service';
+import { CapabilityReleaseBrowserRuntimeSupportService } from '../../registry-release/release-manager/src/publisher/capability-release-browser-runtime-support.service';
+import { CapabilityReleaseBrowserRuntimeStepExecutorService } from '../../registry-release/release-manager/src/publisher/capability-release-browser-runtime-step-executor.service';
+import { CapabilityReleaseBrowserRuntimeLoopExecutorService } from '../../registry-release/release-manager/src/publisher/capability-release-browser-runtime-loop-executor.service';
+import axios from 'axios';
+import { BrowserRecordingActionPolicyService } from '../../registry-release/release-manager/src/validator/browser-recording-action-policy.service';
+import { BrowserPostStateReconcilerService } from '../../registry-release/release-manager/src/publisher/browser-runtime-result/browser-post-state-reconciler.service';
+import { BrowserRuntimeStepResultStateService } from '../../registry-release/release-manager/src/publisher/browser-runtime-result/browser-runtime-step-result-state.service';
 
 describe('CapabilityReleaseBrowserRecordingService', () => {
   const createService = () => {
@@ -286,5 +293,225 @@ describe('CapabilityReleaseBrowserRecordingService', () => {
         }),
       }),
     ]);
+  });
+
+  it('preserves on_match=takeover when compiling branch steps', () => {
+    const runtimePlan = createService().buildRuntimePlan(
+      {
+        runtimeMetadata: {
+          executionPlan: {
+            templateSteps: [
+              {
+                step_id: 'step_captcha_branch',
+                action: 'branch',
+                branch: {
+                  condition_fn: '(ctx) => String(ctx.pageText || "").includes("验证码错误")',
+                  on_match: 'takeover',
+                  on_mismatch: 'continue',
+                  takeover_reason: '检测到验证码错误，需要人工接管',
+                  description: '验证码错误转人工',
+                },
+              },
+            ],
+          },
+        },
+      },
+      {}
+    );
+
+    expect(runtimePlan.runtimeSteps[0]?.branch).toEqual(
+      expect.objectContaining({
+        onMatch: 'takeover',
+        onMismatch: 'continue',
+        takeoverReason: '检测到验证码错误，需要人工接管',
+      })
+    );
+  });
+
+  it('evaluates safe branch/loop conditions and rejects unsafe identifiers', () => {
+    const support = new CapabilityReleaseBrowserRuntimeSupportService();
+
+    expect(
+      support.evaluateBrowserBranchStep(
+        {
+          branch: {
+            conditionFn: '(ctx) => String(ctx.pageText || "").includes("验证码错误")',
+            onMatch: 'takeover',
+            onMismatch: 'continue',
+            takeoverReason: '需要人工处理验证码',
+          },
+        },
+        { pageText: '提示：验证码错误，请重试' }
+      )
+    ).toEqual(
+      expect.objectContaining({
+        outcome: 'takeover',
+        takeover: true,
+        takeoverReason: '需要人工处理验证码',
+      })
+    );
+
+    expect(
+      support.evaluateBrowserBranchStep(
+        {
+          branch: {
+            conditionFn: '(ctx) => { return process.exit(1); }',
+            onMatch: 'continue',
+            onMismatch: 'takeover',
+          },
+        },
+        {}
+      )
+    ).toEqual(
+      expect.objectContaining({
+        outcome: 'stop',
+        error: expect.stringContaining('不安全标识符'),
+      })
+    );
+
+    expect(
+      support.evaluateLoopStopCondition('!String(value || "").includes("保留中")', '承認済み')
+    ).toBe(true);
+    expect(support.evaluateLoopStopCondition('value === 0', 0)).toBe(true);
+  });
+
+  it('short-circuits fallback read_value when only_when_empty primary variable already has a value', async () => {
+    const executor = new CapabilityReleaseBrowserRuntimeStepExecutorService(
+      new BrowserRecordingActionPolicyService(),
+      new CapabilityReleaseBrowserRuntimeSupportService(),
+      new BrowserPostStateReconcilerService(),
+      new BrowserRuntimeStepResultStateService()
+    );
+    const state: any = {
+      variables: { manual_signal: 'authenticated' },
+      logs: [],
+      stepResults: [],
+      warnings: [],
+      runtimeEvidence: {},
+      attemptsByStep: {},
+      preserveRuntimeSession: false,
+    };
+
+    const result = await executor.executeSequence(
+      {
+        browserWorkerUrl: 'http://127.0.0.1:1',
+        runtimeExecutionId: 'exec-1',
+        runtimeSessionId: 'rt-1',
+        backend: 'cli',
+        skillId: 'skill-1',
+        release: { id: 'rel-1' },
+        runtimeInput: {},
+        options: { metadata: {} },
+        failWithAudit: jest.fn(),
+      } as any,
+      [
+        {
+          id: 'fallback_read',
+          name: 'fallback body read',
+          action: 'read_value',
+          target: 'body',
+          args: { selector: 'body', method: 'innerText', only_when_empty: 'manual_signal' },
+          outputVar: 'manual_text',
+        },
+      ],
+      'Main',
+      state
+    );
+
+    expect(result).toBeNull();
+    expect(state.variables.manual_text).toBe('');
+    expect(state.stepResults[0]).toEqual(
+      expect.objectContaining({
+        stepId: 'fallback_read',
+        skipped: true,
+        skippedReason: 'primary_signal_present:manual_signal',
+      })
+    );
+  });
+
+  it('compiles count loop stopWhen with method=count and reuses after-check as next before-check', async () => {
+    const loopPlan = createService().buildRuntimePlan(
+      {
+        runtimeMetadata: {
+          executionPlan: {
+            templateSteps: [
+              {
+                step_id: 'step_row',
+                action: 'click',
+                locator: { type: 'css', value: '.pending-row' },
+                description: '处理当前项',
+              },
+            ],
+            loopDraft: {
+              mode: 'repeat_until',
+              target: { scope: 'current_list' },
+              eachIteration: { stepIds: ['step_row'], stepCount: 1 },
+              stopWhen: {
+                read: { type: 'count', locator: { type: 'css', value: '.pending-row' } },
+                conditionFn: 'value === 0',
+                description: '待处理条数为 0 时停止',
+              },
+              maxIterations: 5,
+              onNoProgress: 'stop',
+            },
+          },
+        },
+      },
+      {}
+    ).loopPlan!;
+
+    expect(loopPlan.stopWhen.read.step.args).toEqual({
+      selector: '.pending-row',
+      method: 'count',
+    });
+
+    const postSpy = jest
+      .spyOn(axios, 'post')
+      .mockResolvedValueOnce({ data: { success: true, output: { text: '2' } } } as any) // iter 1 before
+      .mockResolvedValueOnce({ data: { success: true, output: { text: '1' } } } as any) // iter 1 after (reused as iter 2 before!)
+      .mockResolvedValueOnce({ data: { success: true, output: { text: '0' } } } as any); // iter 2 after
+
+    const stepExecutor = {
+      executeSequence: jest.fn().mockResolvedValue(null),
+    };
+    const loopExecutor = new CapabilityReleaseBrowserRuntimeLoopExecutorService(
+      stepExecutor as any,
+      new CapabilityReleaseBrowserRuntimeSupportService(),
+      new BrowserRuntimeStepResultStateService()
+    );
+    const state: any = {
+      variables: {},
+      logs: [],
+      stepResults: [],
+      warnings: [],
+      runtimeEvidence: {},
+      attemptByStepId: {},
+      preserveRuntimeSession: false,
+    };
+
+    try {
+      const result = await loopExecutor.executeLoopPlan(
+        {
+          browserWorkerUrl: 'http://127.0.0.1:1',
+          runtimeExecutionId: 'exec-loop',
+          runtimeSessionId: 'rt-loop',
+          backend: 'cli',
+          skillId: 'skill-loop',
+          release: { id: 'rel-loop' },
+          runtimeInput: {},
+          options: { metadata: {} },
+          loopPlan,
+          failWithAudit: jest.fn(),
+        } as any,
+        state
+      );
+
+      expect(result).toBeNull();
+      expect(stepExecutor.executeSequence).toHaveBeenCalledTimes(2);
+      // 2N = 4 without reuse; N+1 = 3 with reuse!
+      expect(postSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      postSpy.mockRestore();
+    }
   });
 });

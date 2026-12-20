@@ -197,6 +197,8 @@ export interface PlaywrightCliConfig {
   artifactDir: string;
   screenshotCompressionThresholdBytes: number;
   screenshotMaxDimension: number;
+  screenshotMaxAspectRatio: number;
+  screenshotMaxFullPageHeight: number;
   screenshotJpegQuality: number;
   maxHtmlChars: number;
   cliAutoArtifactTimeoutMs: number;
@@ -216,6 +218,13 @@ export function getDefaultPlaywrightConfig(): PlaywrightCliConfig {
     return Number.isFinite(val) && val > 0 ? val : fallback;
   };
 
+  const readPositiveNumber = (envKey: string, fallback: number): number => {
+    const raw = process.env[envKey];
+    if (!raw) return fallback;
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 ? val : fallback;
+  };
+
   return {
     profileDir:
       process.env.PLAYWRIGHT_CLI_PROFILE_DIR?.trim() ||
@@ -223,9 +232,20 @@ export function getDefaultPlaywrightConfig(): PlaywrightCliConfig {
     artifactDir:
       process.env.PLAYWRIGHT_CLI_ARTIFACT_DIR?.trim() ||
       path.join(process.cwd(), 'temp', 'playwright-cli-artifacts'),
-    screenshotCompressionThresholdBytes: 350 * 1024,
-    screenshotMaxDimension: 1600,
-    screenshotJpegQuality: 70,
+    screenshotCompressionThresholdBytes: readTimeoutMs(
+      'PLAYWRIGHT_CLI_SCREENSHOT_COMPRESS_THRESHOLD_BYTES',
+      350 * 1024
+    ),
+    screenshotMaxDimension: readTimeoutMs('PLAYWRIGHT_CLI_SCREENSHOT_MAX_DIMENSION', 1600),
+    screenshotMaxAspectRatio: readPositiveNumber('PLAYWRIGHT_CLI_SCREENSHOT_MAX_ASPECT_RATIO', 2.5),
+    screenshotMaxFullPageHeight: readTimeoutMs(
+      'PLAYWRIGHT_CLI_SCREENSHOT_MAX_FULL_PAGE_HEIGHT',
+      8192
+    ),
+    screenshotJpegQuality: Math.min(
+      100,
+      Math.max(10, readTimeoutMs('PLAYWRIGHT_CLI_SCREENSHOT_JPEG_QUALITY', 70))
+    ),
     maxHtmlChars: parseInt(process.env.PLAYWRIGHT_CLI_MAX_HTML_CHARS || '1000000', 10),
     cliAutoArtifactTimeoutMs: readTimeoutMs('PLAYWRIGHT_CLI_AUTO_ARTIFACT_TIMEOUT_MS', 8000),
     cliActionTimeoutMs: readTimeoutMs('PLAYWRIGHT_CLI_ACTION_TIMEOUT_MS', 60000),

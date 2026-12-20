@@ -382,4 +382,45 @@ describe('ExecutionReconcileService', () => {
       { tool: 'click', params: { text: '继续处理' }, description: '点击继续处理' },
     ]);
   });
+
+  it('buildResumePrompt should redact sensitive MFA/OTP and password inputs', () => {
+    const service = createService();
+    const patchSteps = [
+      {
+        action: 'fill',
+        locator: { strategy: 'label' as const, value: '验证码 / OTP' },
+        params: { value: '654321' },
+        scriptFragment: "await page.getByLabel('OTP').fill('654321');",
+        source: 'manual_takeover' as const,
+      },
+      {
+        action: 'fill',
+        locator: { strategy: 'selector' as const, value: 'input[type="password"]' },
+        params: { value: 'SuperSecret!' },
+        source: 'manual_takeover' as const,
+      },
+      {
+        action: 'fill',
+        locator: { strategy: 'label' as const, value: '用户名' },
+        params: { value: 'alice' },
+        source: 'manual_takeover' as const,
+      },
+    ];
+
+    const prompt = service.buildResumePrompt({
+      sessionId: 'session-redact',
+      runtimeSessionId: 'runtime-redact',
+      originalCommands: [],
+      patchSteps,
+      observation: { currentPageUrl: 'https://example.com/mfa' },
+    });
+
+    expect(prompt).not.toContain('654321');
+    expect(prompt).not.toContain('SuperSecret!');
+    expect(prompt).toContain('[REDACTED]');
+    expect(prompt).toContain('[REDACTED_SENSITIVE_ACTION]');
+    expect(prompt).toContain('alice');
+    // Original patchSteps must remain unmutated for replay
+    expect(patchSteps[0].params.value).toBe('654321');
+  });
 });

@@ -77,4 +77,24 @@ describe('DeterministicParamResolverService', () => {
     expect(resSeller.params.myPosition).toBe('seller');
     expect(resSeller.params.contractType).toBe('software_development');
   });
+
+  it('defers multi-step browser search and result-selection requests to LLM recognizer', () => {
+    const resolver = new DeterministicParamResolverService();
+    const res = resolver.resolve(
+      '打开百度 搜索 skills 查看第一个结果',
+      {
+        properties: {
+          searchQuery: { type: 'string', description: '搜索关键词' },
+          resultIndex: { type: 'number', description: '搜索结果序号' },
+        },
+      },
+      {
+        skillId: 'a31a65fd-296a-4a9b-b4db-cbb8306296a6',
+        skillName: '百度搜索并打开指定结果',
+        description: '在百度搜索指定关键词，并打开指定序号的搜索结果',
+      },
+    );
+
+    expect(res.params.searchQuery).toBeUndefined();
+  });
 });

@@ -17,6 +17,7 @@ import {
 } from '../state/execution.mapper';
 import { mapExecutionListSummary } from './execution-list-summary.mapper';
 import { ensureExecutionPermission } from '../shared/execution-permission.util';
+import { aggregateExecutionUsage } from '../shared/execution-usage.helper';
 
 interface RequestUserContext {
   id: string;
@@ -110,29 +111,7 @@ export class ExecutionQueryService {
       }
     }
 
-    let usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | undefined;
-    if (this.prisma.llmUsageLedger) {
-      try {
-        const ledgerAgg = await this.prisma.llmUsageLedger.aggregate({
-          where: { executionId: id },
-          _sum: {
-            inputTokens: true,
-            outputTokens: true,
-          },
-        });
-        const promptTokens = ledgerAgg._sum.inputTokens || 0;
-        const completionTokens = ledgerAgg._sum.outputTokens || 0;
-        if (promptTokens > 0 || completionTokens > 0) {
-          usage = {
-            prompt_tokens: promptTokens,
-            completion_tokens: completionTokens,
-            total_tokens: promptTokens + completionTokens,
-          };
-        }
-      } catch (err) {
-        this.logger.warn(`Failed to aggregate llm usage for execution ${id}: ${(err as Error).message}`);
-      }
-    }
+    const usage = await aggregateExecutionUsage(this.prisma, id, this.logger);
 
     return mapExecutionToDto({
       ...execution,

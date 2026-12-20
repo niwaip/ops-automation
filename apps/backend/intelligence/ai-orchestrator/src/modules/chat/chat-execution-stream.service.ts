@@ -452,6 +452,17 @@ export class ChatExecutionStreamService {
               }
             : normalizedResult;
 
+          const resolvedSkillName =
+            execution.skillName ||
+            execution.skill_name ||
+            (typeof (execution.normalizedInput as any)?.skillMatch?.skill_name === 'string' &&
+            (execution.normalizedInput as any).skillMatch.skill_name.trim()
+              ? (execution.normalizedInput as any).skillMatch.skill_name.trim()
+              : undefined) ||
+            (normalizedResult.title && normalizedResult.title !== '任务结果'
+              ? normalizedResult.title
+              : undefined);
+
           return {
             type: StreamEventType.RESULT,
             content: chatContent,
@@ -474,13 +485,9 @@ export class ChatExecutionStreamService {
                 execution.skillId && execution.skillId !== 'deterministic_plan'
                   ? execution.skillId
                   : execution.capabilityId,
-              skillName:
-                execution.skillName ||
-                execution.skill_name ||
-                undefined,
+              skillName: resolvedSkillName,
               skillUsed:
-                execution.skillName ||
-                execution.skill_name ||
+                resolvedSkillName ||
                 (execution.skillId && execution.skillId !== 'deterministic_plan' ? execution.skillId : undefined) ||
                 (execution.skill_id && execution.skill_id !== 'deterministic_plan' ? execution.skill_id : undefined) ||
                 execution.capabilityId,

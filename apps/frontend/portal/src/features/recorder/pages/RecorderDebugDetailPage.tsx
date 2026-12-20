@@ -402,7 +402,7 @@ const RecorderDebugDetailPage: React.FC = () => {
     () => apiClient.get<RecorderDebugSession>(`/ai/recorder-debug/${sessionId}`),
     {
       enabled: Boolean(sessionId),
-      refetchInterval: 5000,
+      refetchInterval: false,
     }
   );
 

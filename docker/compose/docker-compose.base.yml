@@ -19,7 +19,10 @@ x-common-env: &common-env
   USER_CREDENTIAL_ENCRYPTION_KEY_FALLBACK: ${USER_CREDENTIAL_ENCRYPTION_KEY_FALLBACK:-}
   JWT_SECRET: ${JWT_SECRET:-ops_local_dev_jwt_secret_2026_06_02_8f4a6c9d7b1e53aa}
   INTERNAL_API_SHARED_SECRET: ${INTERNAL_API_SHARED_SECRET:-ops_internal_shared_secret_change_me}
-  NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=2048}
+  NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=1024}
+  # Keep replay graphical by default so manual intervention pages (MFA/CAPTCHA) remain accessible.
+  # Set BROWSER_RUNTIME_HEADLESS=true (or sessionPreferences.headless=true per skill) for pure headless runs.
+  BROWSER_RUNTIME_HEADLESS: ${BROWSER_RUNTIME_HEADLESS:-false}
 
 x-common-node-service: &common-node-service
   image: ${NODE_IMAGE:-${DOCKER_REGISTRY:-}node:22-bookworm}
@@ -382,6 +385,10 @@ services:
       PLAYWRIGHT_CLI_PROFILE_DIR: /backend-var/browser-profiles/playwright-cli
       PLAYWRIGHT_CLI_ARTIFACT_DIR: /backend-var/tmp/browser-worker/playwright-cli-artifacts
       SESSION_BROWSER_IMAGE: ${SESSION_BROWSER_IMAGE:-ops-browser-chrome:local}
+      HOST_PROJECT_ROOT: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
+      SESSION_BROWSER_MEM_LIMIT_MB: ${SESSION_BROWSER_MEM_LIMIT_MB:-1536}
+      SESSION_BROWSER_SHM_SIZE_MB: ${SESSION_BROWSER_SHM_SIZE_MB:-512}
+      CHROME_RENDERER_LIMIT: ${CHROME_RENDERER_LIMIT:-2}
       NETWORK_NAME: ${NETWORK_NAME:-ops-network}
       EXTERNAL_HOST: ${HOST_IP:-localhost}
       NOVNC_BIND_IP: ${NOVNC_BIND_IP:-${HOST_BIND_IP:-127.0.0.1}}
@@ -654,6 +661,9 @@ services:
   # ============================================
   browser-chrome:
     profiles: ['browser', 'full']
+    init: true
+    shm_size: ${BROWSER_SHM_SIZE:-512m}
+    mem_limit: ${BROWSER_CHROME_MEM_LIMIT:-1536m}
     build:
       context: ${PROJECT_ROOT:?PROJECT_ROOT must be set}
       dockerfile: docker/browser-chrome/Dockerfile
@@ -665,16 +675,22 @@ services:
       - '${VNC_BIND_IP:-127.0.0.1}:${VNC_PORT:-5900}:5900'
       - '${CODEGEN_BIND_IP:-127.0.0.1}:${CODEGEN_API_PORT:-3011}:${CODEGEN_API_PORT:-3011}'
     environment:
+      SESSION_MODE: ${BROWSER_SESSION_MODE:-interactive}
+      HEADLESS: ${BROWSER_HEADLESS:-false}
       SCREEN_WIDTH: ${SCREEN_WIDTH:-1280}
       SCREEN_HEIGHT: ${SCREEN_HEIGHT:-800}
       CODEGEN_API_PORT: ${CODEGEN_API_PORT:-3011}
       ENABLE_CODEGEN: ${ENABLE_CODEGEN:-true}
+      CHROME_RENDERER_LIMIT: ${CHROME_RENDERER_LIMIT:-2}
       VNC_PASSWORD: ${VNC_PASSWORD:-}
     command: ['/start-recorder.sh']
     volumes:
-      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/entrypoint.sh:/entrypoint.sh
-      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/start-recorder.sh:/start-recorder.sh
-      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/healthcheck.sh:/healthcheck.sh
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/entrypoint.sh:/entrypoint.sh:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/start-recorder.sh:/start-recorder.sh:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/healthcheck.sh:/healthcheck.sh:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/codegen-api.py:/scripts/codegen-api.py:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/codegen_runtime.py:/scripts/codegen_runtime.py:ro
+      - ${PROJECT_ROOT:?PROJECT_ROOT must be set}/docker/browser-chrome/scripts/codegen_ai_control.py:/scripts/codegen_ai_control.py:ro
     healthcheck:
       test: ['CMD', '/healthcheck.sh']
       interval: 30s

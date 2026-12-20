@@ -66,6 +66,10 @@ export class RecorderDebugService {
     10
   );
   private readonly maxHistory = parseInt(process.env.CHAT_SESSION_MAX_MESSAGES || '20', 10);
+  private readonly retainRecentTurns = parseInt(
+    process.env.RECORDER_DEBUG_RETAIN_RECENT_TURNS || '4',
+    10
+  );
 
   constructor(
     private readonly browserCommandService: BrowserCommandService,
@@ -145,7 +149,11 @@ export class RecorderDebugService {
         observation,
         controlTokenState,
       });
-      this.recorderDebugResponseService.finalizeSession(session, this.maxHistory);
+      this.recorderDebugResponseService.finalizeSession(
+      session,
+      this.maxHistory,
+      this.retainRecentTurns
+    );
       await this.saveSession(session);
       return response;
     }
@@ -157,7 +165,11 @@ export class RecorderDebugService {
         effectiveMessage,
         controlTokenState,
       });
-      this.recorderDebugResponseService.finalizeSession(session, this.maxHistory);
+      this.recorderDebugResponseService.finalizeSession(
+      session,
+      this.maxHistory,
+      this.retainRecentTurns
+    );
       await this.saveSession(session);
       if (response.status === 'executed' && response.execution?.success) {
         void this.refreshObservationAfterExecution(session);
@@ -173,7 +185,11 @@ export class RecorderDebugService {
       request,
     });
     if (stagedNavigateResponse) {
-      this.recorderDebugResponseService.finalizeSession(session, this.maxHistory);
+      this.recorderDebugResponseService.finalizeSession(
+      session,
+      this.maxHistory,
+      this.retainRecentTurns
+    );
       await this.saveSession(session);
       if (
         stagedNavigateResponse.status === 'executed' &&
@@ -328,7 +344,11 @@ export class RecorderDebugService {
       });
     }
 
-    this.recorderDebugResponseService.finalizeSession(session, this.maxHistory);
+    this.recorderDebugResponseService.finalizeSession(
+      session,
+      this.maxHistory,
+      this.retainRecentTurns
+    );
     await this.saveSession(session);
     if (response.status === 'executed' && response.execution?.success) {
       void this.refreshObservationAfterExecution(session);
@@ -363,7 +383,11 @@ export class RecorderDebugService {
         exportArtifacts,
         observation: session.lastObservation,
       });
-      this.recorderDebugResponseService.finalizeSession(session, this.maxHistory);
+      this.recorderDebugResponseService.finalizeSession(
+      session,
+      this.maxHistory,
+      this.retainRecentTurns
+    );
       await this.saveSession(session);
       return {
         sessionId: session.sessionId,

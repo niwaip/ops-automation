@@ -621,6 +621,9 @@ export class ChromeDevtoolsCliAdapter implements BrowserExecutionAdapter {
     const attributeName = this.readOptionalStringParam(params, ['attribute']) || '';
     const script = selector
       ? `() => {
+          if (${JSON.stringify(method)} === 'count') {
+            return String(document.querySelectorAll(${JSON.stringify(selector)}).length);
+          }
           const el = document.querySelector(${JSON.stringify(selector)});
           if (!el) return ${JSON.stringify(method === 'visible' ? 'false' : '')};
           if (${JSON.stringify(method)} === 'visible') {

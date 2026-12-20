@@ -118,12 +118,44 @@ export class BrowserExecutionPlannerService {
     }
   }
 
+  private readonly modelTimeoutMs = Math.max(
+    1000,
+    parseInt(process.env.PLANNER_MODEL_TIMEOUT_MS || '15000', 10) || 15000
+  );
+  private readonly maxFallbackAttempts = (() => {
+    const parsed = parseInt(process.env.PLANNER_MAX_FALLBACK_MODELS ?? '2', 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 2;
+  })();
+
+  private async callModelWithTimeout(
+    modelId: string,
+    prompt: string
+  ): Promise<{ content: string }> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.modelService.callModel(modelId, prompt),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(`Planner model (${modelId}) timed out after ${this.modelTimeoutMs}ms`)
+            );
+          }, this.modelTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   private async callModelWithFallback(
     primaryModelId: string,
     prompt: string
   ): Promise<{ content: string }> {
     try {
-      return await this.modelService.callModel(primaryModelId, prompt);
+      return await this.callModelWithTimeout(primaryModelId, prompt);
     } catch (primaryError: unknown) {
       const errorMsg = primaryError instanceof Error ? primaryError.message : 'Unknown error';
       this.logger.warn(
@@ -131,14 +163,14 @@ export class BrowserExecutionPlannerService {
       );
 
       const models = await this.modelService.listModels();
-      const fallbackCandidates = models.filter(
-        (m) => m.status === 'active' && m.id !== primaryModelId
-      );
+      const fallbackCandidates = models
+        .filter((m) => m.status === 'active' && m.id !== primaryModelId)
+        .slice(0, this.maxFallbackAttempts);
 
       for (const candidate of fallbackCandidates) {
         try {
           this.logger.log(`Attempting fallback planner model: ${candidate.name} (${candidate.id})`);
-          const response = await this.modelService.callModel(candidate.id, prompt);
+          const response = await this.callModelWithTimeout(candidate.id, prompt);
           this.logger.log(`Fallback planner model ${candidate.name} succeeded.`);
           return response;
         } catch (fallbackError: unknown) {

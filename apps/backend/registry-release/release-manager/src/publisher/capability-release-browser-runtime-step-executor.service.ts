@@ -33,7 +33,6 @@ export class CapabilityReleaseBrowserRuntimeStepExecutorService {
       (context.options as any)?.allowHighRiskActions === true ||
       (context.release as any)?.allowHighRiskActions === true ||
       (context.release as any)?.metadata?.allowHighRiskActions === true ||
-      (context.runtimeInput as any)?.allowHighRiskActions === true ||
       (context.release?.status === 'published' &&
         context.options?.metadata?.executionMode === 'deterministic_plan')
     );
@@ -308,6 +307,41 @@ export class CapabilityReleaseBrowserRuntimeStepExecutorService {
     riskReason: string,
     state: BrowserRuntimeMutableState
   ): Promise<{ failure: ExecuteCapabilityRuntimeResultDTO | null }> {
+    const onlyWhenEmptyVar =
+      typeof step.args?.only_when_empty === 'string' && step.args.only_when_empty.trim()
+        ? step.args.only_when_empty.trim()
+        : undefined;
+    if (onlyWhenEmptyVar) {
+      const priorValue = state.variables[onlyWhenEmptyVar];
+      if (priorValue !== undefined && priorValue !== null && String(priorValue).trim().length > 0) {
+        if (step.outputVar) {
+          state.variables[step.outputVar] = '';
+        }
+        state.logs.push(
+          `[BrowserRuntime][ShortCircuit] 跳过兜底读取 ${step.id}（主信号 ${onlyWhenEmptyVar} 已有值）`
+        );
+        const now = new Date().toISOString();
+        state.stepResults.push({
+          stepId: step.id,
+          name: step.name,
+          action: step.action,
+          target: step.target || null,
+          output: null,
+          status: 'completed',
+          success: true,
+          skipped: true,
+          skippedReason: `primary_signal_present:${onlyWhenEmptyVar}`,
+          riskLevel,
+          riskReason,
+          startedAt: now,
+          attemptedAt: now,
+          endedAt: now,
+          observedAt: now,
+        });
+        return { failure: null };
+      }
+    }
+
     const readAction = step.target ? 'get_text' : 'read_page';
     const attempt = this.browserRuntimeStepResultStateService.nextAttempt(state, step.id);
     const response = await axios.post<{

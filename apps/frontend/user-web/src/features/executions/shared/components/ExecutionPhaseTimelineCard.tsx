@@ -1,9 +1,8 @@
 import React from 'react';
-import { Collapse, Space, Tag, Timeline, Typography } from 'antd';
+import { Collapse, Space, Timeline, Typography } from 'antd';
 import type { ExecutionPhaseArtifactDto, ExecutionPhaseDto, ExecutionStatus } from '@/api/execution';
 import ExecutionErrorAlert from '@/features/executions/shared/components/ExecutionErrorAlert';
 import ExecutionImageGallery from '@/features/executions/shared/components/ExecutionImageGallery';
-import ExecutionSecondaryTextList from '@/features/executions/shared/components/ExecutionSecondaryTextList';
 import ExecutionDetailSectionCard from '@/features/executions/detail/components/ExecutionDetailSectionCard';
 import ExecutionPayloadContent from '@/features/executions/shared/components/ExecutionPayloadContent';
 import ExecutionStatusTag from '@/features/executions/shared/components/ExecutionStatusTag';
@@ -90,39 +89,46 @@ const ExecutionPhaseTimelineCard: React.FC<ExecutionPhaseTimelineCardProps> = ({
                     const phaseSteps = getPhaseSteps(phase);
                     const phaseSnapshotSources = extractWorkflowActivitySnapshotSources(phase);
                     const phaseArtifacts = getPhaseArtifacts(phase);
-                    const totalArtifactCount = Math.max(
-                      phaseArtifacts.length,
-                      phaseSteps.reduce(
-                        (acc, step) =>
-                          acc + extractPhaseStepImageSources(step, phaseArtifacts).length,
-                        0
-                      )
+                    const stepImageList = phaseSteps.map((step) =>
+                      extractPhaseStepImageSources(step, phaseArtifacts)
                     );
+                    const stepImageSet = new Set(stepImageList.flat());
+                    // 仅保留未被子步骤展示过的阶段级截图，避免同一张图在阶段与步骤里重复出现
+                    const remainingPhaseSnapshots = phaseSnapshotSources.filter(
+                      (src) => !stepImageSet.has(src)
+                    );
+                    const singleStep = phaseSteps.length === 1 ? phaseSteps[0] : undefined;
+                    const singleStepUrl = singleStep ? extractPhaseStepUrl(singleStep) : undefined;
+                    const singleStepImages = singleStep ? stepImageList[0] || [] : [];
+
                     return {
                       color: getPhaseStatusColor(phase.status),
                       children: (
                         <ExecutionDetailSectionCard>
-                          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                          <Space direction="vertical" size={10} style={{ width: '100%' }}>
                             <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                              <Space wrap>
-                                <Text strong>{formatPhaseDisplayName(phase, { isEnglish })}</Text>
+                              <Space wrap size={8}>
+                                <Text strong style={{ fontSize: 14 }}>
+                                  {formatPhaseDisplayName(phase, { isEnglish })}
+                                </Text>
                                 <ExecutionStatusTag color={getPhaseStatusColor(phase.status)}>
                                   {getPhaseStatusLabel(phase.status, isEnglish)}
                                 </ExecutionStatusTag>
-                                <Tag>{phase.phaseType}</Tag>
+                                {singleStep?.action ? (
+                                  <Text type="secondary" style={{ fontSize: 12 }}>
+                                    {singleStep.action}
+                                  </Text>
+                                ) : null}
+                                {phase.attempt > 1 ? (
+                                  <Text type="secondary" style={{ fontSize: 12 }}>
+                                    {`${labels.phaseAttempt}: ${phase.attempt}`}
+                                  </Text>
+                                ) : null}
                               </Space>
-                              <Text type="secondary">
+                              <Text type="secondary" style={{ fontSize: 12 }}>
                                 {formatLocalizedDateTime(phase.startedAt || phase.createdAt)}
                               </Text>
                             </Space>
-
-                            <ExecutionSecondaryTextList
-                              items={[
-                                `${labels.phaseAttempt}: ${phase.attempt}`,
-                                `${labels.phaseSteps}: ${phaseSteps.length}`,
-                                `${labels.phaseArtifactCount}: ${totalArtifactCount}`,
-                              ]}
-                            />
 
                             {phase.errorMessage &&
                             !(executionStatus === 'human_control' && currentPhase?.id === phase.id) ? (
@@ -132,11 +138,46 @@ const ExecutionPhaseTimelineCard: React.FC<ExecutionPhaseTimelineCardProps> = ({
                               />
                             ) : null}
 
-                            {phaseSnapshotSources.length > 0 ? (
+                            {/* 单步骤阶段直接扁平展示，不再套娃两层卡片 */}
+                            {singleStep ? (
+                              <>
+                                {singleStepUrl ? (
+                                  <div style={{ display: 'flex', alignItems: 'center', maxWidth: '100%' }}>
+                                    <Text
+                                      type="secondary"
+                                      copyable={{ text: singleStepUrl }}
+                                      ellipsis={{ tooltip: singleStepUrl }}
+                                      style={{ fontSize: 12, maxWidth: '100%' }}
+                                    >
+                                      {singleStepUrl}
+                                    </Text>
+                                  </div>
+                                ) : null}
+                                <ExecutionStepSnapshotViewer step={singleStep} />
+                                {singleStep.errorMessage ? (
+                                  <ExecutionErrorAlert
+                                    message={labels.phaseActionFailed}
+                                    description={singleStep.errorMessage}
+                                  />
+                                ) : null}
+                                {singleStepImages.length > 0 ? (
+                                  <ExecutionImageGallery
+                                    imageStyle={imageStyle}
+                                    items={singleStepImages.map((src, index) => ({
+                                      key: `${singleStep.id}-img-${index + 1}`,
+                                      src,
+                                      alt: `${phase.phaseName || phase.phaseKey}-${index + 1}`,
+                                    }))}
+                                  />
+                                ) : null}
+                              </>
+                            ) : null}
+
+                            {remainingPhaseSnapshots.length > 0 ? (
                               <ExecutionImageGallery
                                 title={labels.phaseArtifacts}
                                 imageStyle={imageStyle}
-                                items={phaseSnapshotSources.map((src, index) => ({
+                                items={remainingPhaseSnapshots.map((src, index) => ({
                                   key: `${phase.id}-snapshot-${index + 1}`,
                                   src,
                                   alt: `${phase.phaseName || phase.phaseKey}-snapshot-${index + 1}`,
@@ -144,29 +185,47 @@ const ExecutionPhaseTimelineCard: React.FC<ExecutionPhaseTimelineCardProps> = ({
                               />
                             ) : null}
 
-                            {phaseSteps.length > 0 ? (
+                            {/* 多步骤阶段才渲染内部子步骤时间线，并使用轻量分隔而非嵌套 Card */}
+                            {phaseSteps.length > 1 ? (
                               <Timeline
-                                items={phaseSteps.map((step) => {
-                                  const stepImageSources = extractPhaseStepImageSources(step, phaseArtifacts);
+                                style={{ marginTop: 4 }}
+                                items={phaseSteps.map((step, idx) => {
+                                  const stepImageSources = stepImageList[idx] || [];
                                   const stepUrl = extractPhaseStepUrl(step);
                                   return {
                                     color: getPhaseStatusColor(step.status),
                                     children: (
-                                      <ExecutionDetailSectionCard>
-                                        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                                      <div
+                                        style={{
+                                          padding: '8px 12px',
+                                          borderRadius: 10,
+                                          background: 'var(--bg-secondary)',
+                                          border: '1px solid var(--border-color)',
+                                        }}
+                                      >
+                                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
                                           <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                                            <Space wrap>
-                                              <Text strong>{`${labels.step} ${step.stepIndex}`}</Text>
-                                              <Text>{step.action || '-'}</Text>
+                                            <Space wrap size={6}>
+                                              <Text strong style={{ fontSize: 13 }}>{`${labels.step} ${step.stepIndex}`}</Text>
+                                              <Text style={{ fontSize: 13 }}>{step.action || '-'}</Text>
                                               <ExecutionStatusTag color={getPhaseStatusColor(step.status)}>
                                                 {step.status}
                                               </ExecutionStatusTag>
                                             </Space>
-                                            <Text type="secondary">
+                                            <Text type="secondary" style={{ fontSize: 12 }}>
                                               {formatLocalizedDateTime(step.startedAt || step.createdAt)}
                                             </Text>
                                           </Space>
-                                          {stepUrl ? <Text copyable={{ text: stepUrl }}>{stepUrl}</Text> : null}
+                                          {stepUrl ? (
+                                            <Text
+                                              type="secondary"
+                                              copyable={{ text: stepUrl }}
+                                              ellipsis={{ tooltip: stepUrl }}
+                                              style={{ fontSize: 12, maxWidth: '100%' }}
+                                            >
+                                              {stepUrl}
+                                            </Text>
+                                          ) : null}
                                           <ExecutionStepSnapshotViewer step={step} />
                                           {step.errorMessage ? (
                                             <ExecutionErrorAlert
@@ -185,7 +244,7 @@ const ExecutionPhaseTimelineCard: React.FC<ExecutionPhaseTimelineCardProps> = ({
                                             />
                                           ) : null}
                                         </Space>
-                                      </ExecutionDetailSectionCard>
+                                      </div>
                                     ),
                                   };
                                 })}

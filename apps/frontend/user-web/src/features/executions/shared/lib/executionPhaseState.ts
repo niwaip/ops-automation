@@ -92,9 +92,25 @@ export const buildExecutionPhaseCollections = ({
   const workflowActivityPhases = timeSortedExecutionPhases.filter(
     (phase) => phase.phaseType === 'workflow_activity'
   );
+  // 若某个父阶段（如 phase_01_execute_skill）已被拆解为 __activity_* 子阶段，
+  // 在展示层移除冗余的父容器阶段，避免步骤与截图重复展示两次。
+  const expandedParentPhaseKeys = new Set<string>();
+  for (const phase of timeSortedExecutionPhases) {
+    const key = typeof phase.phaseKey === 'string' ? phase.phaseKey : '';
+    const markerIndex = key.indexOf('__activity_');
+    if (markerIndex > 0) {
+      expandedParentPhaseKeys.add(key.slice(0, markerIndex));
+    }
+  }
+  const deduplicatedActivityPhases =
+    expandedParentPhaseKeys.size > 0
+      ? timeSortedExecutionPhases.filter(
+          (phase) => !expandedParentPhaseKeys.has(phase.phaseKey || '')
+        )
+      : timeSortedExecutionPhases;
 
   return {
-    displayActivityPhases: timeSortedExecutionPhases,
+    displayActivityPhases: deduplicatedActivityPhases,
     executionPhases,
     sortedExecutionPhases,
     timeSortedExecutionPhases,

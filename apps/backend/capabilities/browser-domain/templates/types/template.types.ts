@@ -32,7 +32,8 @@ export type ActionType =
   | 'close_tab'
   | 'read_value'
   | 'branch'
-  | 'takeover_gate';
+  | 'takeover_gate'
+  | 'call_subflow';
 
 export type WaitType = 'timeout' | 'visible' | 'hidden' | 'text';
 
@@ -78,6 +79,13 @@ export interface BranchConfig {
   description?: string;
 }
 
+export interface SubflowReference {
+  subflow_id: string;
+  version: string;
+  input_bindings?: Record<string, unknown>;
+  output_bindings?: Record<string, string>;
+}
+
 export interface TemplateStep {
   step_id: string;
   action: ActionType;
@@ -90,6 +98,7 @@ export interface TemplateStep {
   idempotency_key?: string;
   output_var?: string;
   branch?: BranchConfig;
+  subflow_ref?: SubflowReference;
   description?: string;
   execution_policy?: StepExecutionPolicy;
   capture_profile?: {

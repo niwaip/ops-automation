@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import * as vm from 'vm';
 import { BranchAnalysisService } from '../../branch-analysis/branch-analysis.service';
 import type {
   AnalyzeBranchConditionResponseDto,
@@ -305,11 +306,28 @@ export class RecorderConditionalBranchService {
       return null;
     }
 
+    const stripped = normalizedCondition
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
+      .replace(/`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '');
+    const forbiddenPattern =
+      /\b(process|global|globalThis|require|module|exports|import|eval|Function|constructor|__proto__|prototype|Reflect|Proxy|fetch|setTimeout|setInterval|Buffer|child_process)\b/;
+    if (forbiddenPattern.test(stripped)) {
+      this.logger.warn('Rejected unsafe identifier in branch condition expression');
+      return null;
+    }
+
     try {
-      const evaluator = new Function(`return (${normalizedCondition});`)() as (
-        ctx: Record<string, unknown>
-      ) => unknown;
-      return Boolean(evaluator({ [normalizedOutputVar]: branchValue }));
+      const sandbox = Object.create(null) as Record<string, unknown>;
+      sandbox.__inputJson = JSON.stringify({ [normalizedOutputVar]: branchValue });
+      const context = vm.createContext(sandbox, {
+        codeGeneration: { strings: false, wasm: false },
+      });
+      const result = vm.runInContext(
+        `(function() { "use strict"; const input = JSON.parse(__inputJson); const fn = (${normalizedCondition}); if (typeof fn !== "function") { return false; } return Boolean(fn(input)); })()`,
+        context,
+        { timeout: 50 }
+      );
+      return Boolean(result);
     } catch (error) {
       this.logger.warn(
         `Failed to evaluate branch condition: ${error instanceof Error ? error.message : 'unknown error'}`

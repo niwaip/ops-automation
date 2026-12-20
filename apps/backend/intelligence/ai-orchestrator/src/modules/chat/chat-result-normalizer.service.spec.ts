@@ -270,4 +270,46 @@ describe('ChatResultNormalizerService', () => {
     expect(formatted).toContain('### 🔍 工作空间文档探查结果');
     expect(formatted).not.toContain('任务已完成，返回结果如下：\n\n{');
   });
+
+  it('normalizes nested browser screenshot artifacts and drops empty artifact shells', () => {
+    const normalized = service.normalize(
+      {
+        envelope: {
+          result: {
+            title: '百度搜索并打开指定结果',
+            businessData: {
+              result: {
+                artifacts: [
+                  {
+                    status: 'success',
+                    command: 'click_result',
+                    artifact: {
+                      path: '/backend-var/tmp/browser-worker/playwright-cli-artifacts/exec-1-auto.png',
+                    },
+                    snapshot: {
+                      id: 'exec-1-auto',
+                      path: '/backend-var/tmp/browser-worker/playwright-cli-artifacts/exec-1-auto.png',
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          artifacts: [{ type: 'artifact' }],
+        },
+      },
+      { executionId: 'exec-1', status: 'success' }
+    );
+
+    expect(normalized.artifacts).toEqual([
+      expect.objectContaining({
+        type: 'snapshot',
+        name: 'click_result-snapshot',
+        url: '/api/browser-runtime/artifacts/exec-1-auto.png',
+        downloadUrl: '/api/browser-runtime/artifacts/exec-1-auto.png',
+        mimeType: 'image/png',
+      }),
+    ]);
+    expect(normalized.downloadUrl).toBe('/api/browser-runtime/artifacts/exec-1-auto.png');
+  });
 });

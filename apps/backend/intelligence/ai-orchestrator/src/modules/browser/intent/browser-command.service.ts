@@ -189,8 +189,10 @@ export class BrowserCommandService {
     const semanticRuntime = await this.resolveSemanticRuntime(input, commandContext);
     const effectiveInput = semanticRuntime.normalizedInput;
     let loginFallbackFailureMetadata: Record<string, unknown> | undefined;
+    let aiPlanAttempted = false;
 
     if (commandContext.forceAI) {
+      aiPlanAttempted = true;
       const aiPlanResult = await this.parseWithAIPlan(effectiveInput, commandContext);
       if (aiPlanResult) {
         return this.finalizeParseResult({
@@ -384,6 +386,7 @@ export class BrowserCommandService {
     }
 
     if (preferAIForCandidateScopedIntent) {
+      aiPlanAttempted = true;
       const aiPlanResult = await this.parseWithAIPlan(effectiveInput, commandContext);
       if (aiPlanResult) {
         return this.finalizeParseResult({
@@ -478,7 +481,9 @@ export class BrowserCommandService {
       });
     }
 
-    const aiPlanResult = await this.parseWithAIPlan(effectiveInput, commandContext);
+    const aiPlanResult = aiPlanAttempted
+      ? null
+      : await this.parseWithAIPlan(effectiveInput, commandContext);
     if (aiPlanResult) {
       return this.finalizeParseResult({
         originalInput: input,
@@ -964,25 +969,70 @@ export class BrowserCommandService {
   }
 
   private resolveUrl(input: string): string {
-    // Check if it's a known site
-    const normalizedInput = input.toLowerCase().trim();
-    if (URL_PATTERNS[normalizedInput]) {
-      return URL_PATTERNS[normalizedInput];
+    const trimmed = input.trim();
+    if (!trimmed) {
+      return '';
     }
 
-    // Check for partial matches
-    for (const [key, url] of Object.entries(URL_PATTERNS)) {
+    const patterns = this.getUrlPatterns();
+    const normalizedInput = trimmed.toLowerCase();
+
+    // 1. Exact alias match (case-insensitive, includes custom websites)
+    for (const [key, url] of Object.entries(patterns)) {
+      if (key.toLowerCase() === normalizedInput) {
+        return url;
+      }
+    }
+
+    // 2. Explicit HTTP(S) URL: preserve full path, query, and hash
+    if (/^https?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+
+    // 3. Domain/host-based URL without scheme (e.g. github.com/org/repo, localhost:5173/path)
+    if (!/\s/.test(trimmed)) {
+      try {
+        const candidate = new URL(`https://${trimmed}`);
+        if (
+          candidate.hostname === 'localhost' ||
+          candidate.hostname.includes('.') ||
+          candidate.hostname.includes(':')
+        ) {
+          // For bare domains without path/query/hash/port (e.g. "baidu.com"), prefer canonical configured URL if it matches the host
+          if (
+            candidate.pathname === '/' &&
+            !candidate.search &&
+            !candidate.hash &&
+            !candidate.port
+          ) {
+            const candidateHost = candidate.hostname.toLowerCase();
+            for (const url of Object.values(patterns)) {
+              try {
+                const patternUrl = new URL(url);
+                const patternHost = patternUrl.hostname.toLowerCase();
+                if (patternHost === candidateHost || patternHost === `www.${candidateHost}`) {
+                  return url;
+                }
+              } catch {
+                // Ignore invalid pattern URLs
+              }
+            }
+          }
+          return `https://${trimmed}`;
+        }
+      } catch {
+        // Fall through to partial alias matching
+      }
+    }
+
+    // 4. Partial alias match for non-URL natural-language site names
+    for (const [key, url] of Object.entries(patterns)) {
       if (normalizedInput.includes(key.toLowerCase())) {
         return url;
       }
     }
 
-    // Check if it's already a URL
-    if (input.startsWith('http://') || input.startsWith('https://')) {
-      return input;
-    }
-
-    // Add https://
-    return `https://${input}`;
+    // 5. Add https://
+    return `https://${trimmed}`;
   }
 }

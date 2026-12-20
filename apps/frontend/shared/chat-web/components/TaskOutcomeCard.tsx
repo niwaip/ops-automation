@@ -454,6 +454,22 @@ const TaskOutcomeCard: React.FC<TaskOutcomeCardProps> = ({
     });
   }, [artifacts]);
 
+  const imageArtifacts = React.useMemo(() => {
+    if (!artifacts || !Array.isArray(artifacts) || artifacts.length === 0) return [];
+    return artifacts.filter((art) => {
+      const url = (art.url || art.downloadUrl || '').trim();
+      if (!url) return false;
+      const lowerUrl = url.toLowerCase();
+      const name = (art.name || art.label || '').toLowerCase();
+      const mime = (art.mimeType || '').toLowerCase();
+      return (
+        mime.startsWith('image/') ||
+        /\.(?:png|jpe?g|gif|webp)(?:$|[?#])/i.test(name) ||
+        /\.(?:png|jpe?g|gif|webp)(?:$|[?#])/i.test(lowerUrl)
+      );
+    });
+  }, [artifacts]);
+
   const showDownloadButton = Boolean(downloadUrl && !browserExecutionMode && !mdArtifact && !htmlArtifact);
   const showDetailButton = Boolean(executionDetailLink || temporalLink);
   const normalizedSkillName = skillName?.trim();
@@ -765,6 +781,72 @@ const TaskOutcomeCard: React.FC<TaskOutcomeCardProps> = ({
             defaultExpanded={false}
             isStreaming={showRunningState}
           />
+        ) : null}
+
+        {/* 页面截图 / 图片产物内联预览 */}
+        {imageArtifacts.length > 0 ? (
+          <div style={{ marginTop: 12 }}>
+            <div
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                color: '#64748b',
+                marginBottom: 8,
+              }}
+            >
+              执行截图与图片产物（{imageArtifacts.length}）
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              {imageArtifacts.map((img, idx) => {
+                const src = img.url || img.downloadUrl;
+                if (!src) return null;
+                const label = img.label || img.name || `截图 ${idx + 1}`;
+                return (
+                  <a
+                    key={`${src}-${idx}`}
+                    href={src}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={label}
+                    style={{
+                      display: 'inline-flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      maxWidth: 260,
+                      border: '1px solid #e2e8f0',
+                      borderRadius: 8,
+                      padding: 6,
+                      background: '#f8fafc',
+                      textDecoration: 'none',
+                      color: '#334155',
+                    }}
+                  >
+                    <img
+                      src={src}
+                      alt={label}
+                      style={{
+                        width: '100%',
+                        maxHeight: 160,
+                        objectFit: 'cover',
+                        borderRadius: 4,
+                        display: 'block',
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontSize: 11,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {label}
+                    </span>
+                  </a>
+                );
+              })}
+            </div>
+          </div>
         ) : null}
         {/* Web 搜索参考来源卡片 */}
         {urlArtifacts.length > 0 ? (

@@ -145,15 +145,18 @@ function buildChecks(
     const expectedUrl = input.commands.find((command) => command.tool === 'navigate')?.params.url;
     const observedUrl = input.observation?.currentPageUrl;
     const reachedExpectedUrl = urlsRepresentSamePage(expectedUrl, observedUrl);
+    const hasExplicitPathMismatch = hasExplicitNavigationPathMismatch(expectedUrl, observedUrl);
+    const pageChanged = Boolean(input.diff?.urlChanged || input.diff?.titleChanged);
     checks.push({
       code: 'url_changed',
       level: 'page',
-      passed: Boolean(input.diff?.urlChanged || input.diff?.titleChanged || reachedExpectedUrl),
-      message:
-        input.diff?.urlChanged || input.diff?.titleChanged
-          ? '页面 URL 或标题已变化。'
-          : reachedExpectedUrl
-            ? '当前页面已到达导航目标。'
+      passed: reachedExpectedUrl || (!hasExplicitPathMismatch && pageChanged),
+      message: reachedExpectedUrl
+        ? '当前页面已到达导航目标。'
+        : hasExplicitPathMismatch
+          ? '页面 URL 虽已变化，但停留在站点首页，未到达指定目标路径。'
+          : pageChanged
+            ? '页面 URL 或标题已变化。'
             : '页面 URL 未变化，且未确认到达导航目标。',
       required: true,
       weight: 3,
@@ -452,22 +455,46 @@ function buildChecks(
   return checks;
 }
 
+function normalizeUrlPath(path: string): string {
+  return path.replace(/\/+$/, '') || '/';
+}
+
+function tryParseUrl(value: unknown): URL | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed);
+  } catch {
+    return null;
+  }
+}
+
 function urlsRepresentSamePage(expected: unknown, actual: unknown): boolean {
+  const left = tryParseUrl(expected);
+  const right = tryParseUrl(actual);
+  if (left && right) {
+    return (
+      left.hostname.toLowerCase() === right.hostname.toLowerCase() &&
+      normalizeUrlPath(left.pathname) === normalizeUrlPath(right.pathname)
+    );
+  }
   if (typeof expected !== 'string' || typeof actual !== 'string') return false;
   const expectedValue = expected.trim();
   const actualValue = actual.trim();
   if (!expectedValue || !actualValue) return false;
-  try {
-    const left = new URL(expectedValue);
-    const right = new URL(actualValue);
-    const normalizePath = (path: string) => path.replace(/\/+$/, '') || '/';
-    return (
-      left.hostname.toLowerCase() === right.hostname.toLowerCase() &&
-      normalizePath(left.pathname) === normalizePath(right.pathname)
-    );
-  } catch {
-    return expectedValue.replace(/\/+$/, '') === actualValue.replace(/\/+$/, '');
-  }
+  return expectedValue.replace(/\/+$/, '') === actualValue.replace(/\/+$/, '');
+}
+
+function hasExplicitNavigationPathMismatch(expected: unknown, actual: unknown): boolean {
+  const left = tryParseUrl(expected);
+  const right = tryParseUrl(actual);
+  if (!left || !right) return false;
+  return (
+    left.hostname.toLowerCase() === right.hostname.toLowerCase() &&
+    normalizeUrlPath(left.pathname) !== '/' &&
+    normalizeUrlPath(right.pathname) === '/'
+  );
 }
 
 function resolveVerificationSuccess(

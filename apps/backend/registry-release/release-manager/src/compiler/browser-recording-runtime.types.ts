@@ -15,7 +15,7 @@ export type BrowserRecordingRuntimeStep = {
   captureProfile?: Record<string, unknown>;
   branch?: {
     conditionFn: string;
-    onMatch: 'continue' | 'stop';
+    onMatch: 'continue' | 'stop' | 'takeover';
     onMismatch: 'continue' | 'stop' | 'takeover';
     takeoverReason?: string;
     description?: string;

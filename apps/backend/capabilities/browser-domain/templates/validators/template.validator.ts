@@ -67,6 +67,7 @@ export class TemplateValidator {
           'read_value',
           'branch',
           'takeover_gate',
+          'call_subflow',
         ];
         if (!validActions.includes(step.action)) {
           errors.push(`Step "${step.step_id}" has invalid action "${step.action}"`);
@@ -128,6 +129,14 @@ export class TemplateValidator {
                 `Step "${step.step_id}" branch config should provide takeover_reason when on_mismatch is "takeover"`
               );
             }
+          }
+        }
+
+        if (step.action === 'call_subflow') {
+          if (!step.subflow_ref?.subflow_id?.trim() || !step.subflow_ref?.version?.trim()) {
+            errors.push(
+              `Step "${step.step_id}" with action "call_subflow" requires subflow_ref.subflow_id and subflow_ref.version`
+            );
           }
         }
 

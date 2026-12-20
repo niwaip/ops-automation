@@ -29,7 +29,8 @@ export interface AIControlsInputAreaProps {
   isDarkTheme: boolean;
   onStartTakeover: () => void;
   onStopTakeover: () => void;
-  onResumeAfterTakeover: () => void;
+  onRetryReconcile?: () => void;
+  onResumeAfterTakeover: (options?: { force?: boolean }) => void;
   onResetTakeover: () => void;
   predefinedCommands: PredefinedCommand[];
   selectedCommand: string;
@@ -81,6 +82,7 @@ export const AIControlsInputArea: React.FC<AIControlsInputAreaProps> = ({
   isDarkTheme,
   onStartTakeover,
   onStopTakeover,
+  onRetryReconcile,
   onResumeAfterTakeover,
   onResetTakeover,
   predefinedCommands,
@@ -133,6 +135,7 @@ export const AIControlsInputArea: React.FC<AIControlsInputAreaProps> = ({
           isDarkTheme={isDarkTheme}
           onStartTakeover={onStartTakeover}
           onStopTakeover={onStopTakeover}
+          onRetryReconcile={onRetryReconcile}
           onResumeAfterTakeover={onResumeAfterTakeover}
           onResetTakeover={onResetTakeover}
         />

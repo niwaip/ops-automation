@@ -65,4 +65,25 @@ describe('BrowserPageReadinessService', () => {
     });
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it('uses a bounded domcontentloaded policy for search actions when no selector is set', () => {
+    const policy = service.resolvePolicy(undefined, 'smart_search');
+    expect(policy.waitUntil).toBe('domcontentloaded');
+    expect(policy.timeoutMs).toBeLessThanOrEqual(2500);
+  });
+
+  it('respects env overrides for default readiness timeout', () => {
+    const prev = process.env.BROWSER_READINESS_SEARCH_TIMEOUT_MS;
+    process.env.BROWSER_READINESS_SEARCH_TIMEOUT_MS = '1500';
+    try {
+      const policy = service.resolvePolicy(undefined, 'smart_search');
+      expect(policy.timeoutMs).toBe(1500);
+    } finally {
+      if (prev === undefined) {
+        delete process.env.BROWSER_READINESS_SEARCH_TIMEOUT_MS;
+      } else {
+        process.env.BROWSER_READINESS_SEARCH_TIMEOUT_MS = prev;
+      }
+    }
+  });
 });

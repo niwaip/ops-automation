@@ -1,6 +1,6 @@
 import type { TakeoverStatus } from './takeover.types';
 
-export type BrowserExecutionBackend = 'cli' | 'chrome-devtools' | 'mcp';
+export type BrowserExecutionBackend = 'cli' | 'chrome-devtools' | 'mcp' | 'playwright-sdk';
 
 export interface BrowserSessionPreferences {
   mode?: 'interactive' | 'agent';
