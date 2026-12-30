@@ -56,6 +56,7 @@ import type { ExecutionDto } from "@ops/user-core";
 import type { WorkbenchInboxItem } from "../../../api/workbenchInbox";
 import type { WorkbenchInboxFilter } from "../hooks/useWorkbenchInbox";
 import { InterventionList } from "./InterventionList";
+import type { PendingMcpConfirmation } from "../hooks/usePendingMcpConfirmations";
 import { InboxTaskDetailModal } from "./InboxTaskDetailModal";
 import { RejectionNoticeCard } from "./RejectionNoticeCard";
 import { classifyWorkflowNode, extractRollbackReason, extractApprovalComment } from "../lib/coordinationNodeClassifier";
@@ -81,6 +82,12 @@ interface InboxListProps {
   clarifyingIds: Record<string, boolean>;
   isSyncingEmail?: boolean;
   priorityItems?: ExecutionDto[];
+  pendingMcpItems?: PendingMcpConfirmation[];
+  isPendingMcpError?: boolean;
+  busyMcpId?: string | null;
+  onConfirmMcp?: (invocationId: string) => void;
+  onCancelMcp?: (invocationId: string) => void;
+  onRetryMcp?: () => void;
   onOpenExecution?: (executionId: string) => void;
   onIgnorePriorityItem?: (executionId: string) => void;
   onIgnoreAllPriorityItems?: () => void;
@@ -108,6 +115,12 @@ export function InboxList({
   clarifyingIds: _clarifyingIds,
   isSyncingEmail,
   priorityItems = [],
+  pendingMcpItems = [],
+  isPendingMcpError = false,
+  busyMcpId,
+  onConfirmMcp,
+  onCancelMcp,
+  onRetryMcp,
   onOpenExecution,
   onIgnorePriorityItem,
   onIgnoreAllPriorityItems,
@@ -656,7 +669,7 @@ export function InboxList({
             label: (
               <Space size={4} align="center">
                 <span>{t("inbox.pending_intervention", "待介入")}</span>
-                {priorityItems.length > 0 ? (
+                {priorityItems.length + pendingMcpItems.length > 0 ? (
                   <Tag
                     color="error"
                     bordered={false}
@@ -670,7 +683,7 @@ export function InboxList({
                       fontWeight: 700,
                     }}
                   >
-                    {priorityItems.length}
+                    {priorityItems.length + pendingMcpItems.length}
                   </Tag>
                 ) : (
                   <span style={{ opacity: 0.6 }}>(0)</span>
@@ -693,6 +706,12 @@ export function InboxList({
         {inboxFilter === "intervention" ? (
           <InterventionList
             priorityItems={priorityItems}
+            pendingMcpItems={pendingMcpItems}
+            isPendingMcpError={isPendingMcpError}
+            busyMcpId={busyMcpId}
+            onConfirmMcp={onConfirmMcp}
+            onCancelMcp={onCancelMcp}
+            onRetryMcp={onRetryMcp}
             onOpenExecution={onOpenExecution}
             onIgnorePriorityItem={onIgnorePriorityItem}
             onIgnoreAllPriorityItems={onIgnoreAllPriorityItems}

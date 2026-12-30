@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Collapse, Input, Modal, Space, Typography, message } from 'antd';
 
 export type McpSummaryApi = {
@@ -10,8 +10,20 @@ type Draft = { description: string; revisionId: string; toolsetDigest: string; t
   coverage: { capability: string; tools: string[]; keywords: string[] }[] };
 
 /** Generation is a draft. Only the explicit save action changes the Skill description. */
-export default function McpSummaryEditor({ api, connectionId, name, onSaved }: {
-  api: McpSummaryApi; connectionId: string; name: string; onSaved: () => void | Promise<void>;
+export default function McpSummaryEditor({
+  api,
+  connectionId,
+  name,
+  onSaved,
+  autoOpen = false,
+  onClose,
+}: {
+  api: McpSummaryApi;
+  connectionId: string;
+  name: string;
+  onSaved: () => void | Promise<void>;
+  autoOpen?: boolean;
+  onClose?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<'generate' | 'save' | null>(null);
@@ -19,6 +31,7 @@ export default function McpSummaryEditor({ api, connectionId, name, onSaved }: {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const request = useRef(0);
+  const autoStartedFor = useRef<string | null>(null);
   const generate = async () => {
     const current = ++request.current;
     setOpen(true); setBusy('generate'); setError('');
@@ -29,7 +42,16 @@ export default function McpSummaryEditor({ api, connectionId, name, onSaved }: {
       if (current === request.current) setError(e?.response?.data?.message || e?.message || 'AI 生成失败，现有摘要未改变');
     } finally { if (current === request.current) setBusy(null); }
   };
-  const close = () => { request.current++; setOpen(false); setBusy(null); setDraft(null); setText(''); setError(''); };
+  useEffect(() => {
+    if (!autoOpen) {
+      autoStartedFor.current = null;
+      return;
+    }
+    if (autoStartedFor.current === connectionId) return;
+    autoStartedFor.current = connectionId;
+    void generate();
+  }, [autoOpen, connectionId]);
+  const close = () => { request.current++; autoStartedFor.current = null; setOpen(false); setBusy(null); setDraft(null); setText(''); setError(''); onClose?.(); };
   const save = async (description: string) => {
     if (!draft) return;
     setBusy('save'); setError('');
@@ -49,7 +71,7 @@ export default function McpSummaryEditor({ api, connectionId, name, onSaved }: {
     } catch (e: any) { setError(e?.response?.data?.message || e?.message || '恢复失败'); setBusy(null); }
   };
   return <>
-    <Button size="small" loading={busy === 'generate'} onClick={() => void generate()}>AI 生成能力摘要</Button>
+    {!autoOpen && <Button size="small" loading={busy === 'generate'} onClick={() => void generate()}>AI 生成能力摘要</Button>}
     <Modal title={`AI 生成能力摘要：${name}`} open={open} onCancel={busy === 'save' ? undefined : close} width={720}
       footer={<Space wrap>
         <Button disabled={!!busy} onClick={close}>取消</Button>
