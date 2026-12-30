@@ -365,11 +365,11 @@ export class ChatController {
       const isAllContracts = resolvedFiles.every((f) =>
         /(?:合同|协议|agreement|contract|nda)/i.test(f.fileName)
       );
-      if (resolvedFiles.length === 2 && isAllContracts) {
+      if (resolvedFiles.length === 2 && isAllContracts && resolvedFiles[0] && resolvedFiles[1]) {
         messageText = `合同比对 ${resolvedFiles[0].fileName} 与 ${resolvedFiles[1].fileName}`;
-      } else if (resolvedFiles.length === 1 && isAllContracts) {
+      } else if (resolvedFiles.length === 1 && isAllContracts && resolvedFiles[0]) {
         messageText = `审查合同 ${resolvedFiles[0].fileName}`;
-      } else if (resolvedFiles.length === 1) {
+      } else if (resolvedFiles.length === 1 && resolvedFiles[0]) {
         messageText = `请分析附件文档 ${resolvedFiles[0].fileName}`;
       } else {
         const fileNames = resolvedFiles.map((f) => f.fileName).filter(Boolean).join('、');

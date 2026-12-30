@@ -573,7 +573,7 @@ describe('UserSandboxDispatcherService - SSE Error Handling & Model Display Name
     expect(resultEvent.content).toContain('东大方餐饮门店数字化服务巡检分析报告.pdf');
     // 关键断言：test.pdf 必须被过滤掉，不能出现在交付卡片中
     expect(resultEvent.content).not.toContain('test.pdf');
-    expect(resultEvent.data.artifacts?.some(a => a.name === 'test.pdf')).not.toBe(true);
+    expect(resultEvent.data.artifacts?.some((a: any) => a.name === 'test.pdf')).not.toBe(true);
   });
 
   it('should NOT treat historical or example files mentioned in environment diagnostics as deliverables', async () => {
@@ -641,7 +641,7 @@ describe('UserSandboxDispatcherService - SSE Error Handling & Model Display Name
     expect(resultEvent).toBeDefined();
     expect(resultEvent.content).not.toContain('生成产物已就绪');
     expect(resultEvent.content).toContain('本轮新鲜生成的周报.xlsx');
-    expect(resultEvent.data.artifacts?.some(a => a.name === '本轮新鲜生成的周报.xlsx')).toBe(true);
+    expect(resultEvent.data.artifacts?.some((a: any) => a.name === '本轮新鲜生成的周报.xlsx')).toBe(true);
   });
 
   it('should NOT append duplicate download card when model output already contains /api/ai/chat/workspace-files link', async () => {

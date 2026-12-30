@@ -133,6 +133,7 @@ export interface ReActConfig {
   webSearch?: boolean;
   workspaceSearch?: boolean;
   workspaceSearchEnabled?: boolean;
+  bypassSandbox?: boolean;
 }
 
 export interface CapabilityVisibleTool {

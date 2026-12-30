@@ -9,5 +9,5 @@ test.each([['甲方（买方）','buyer'],['乙方（卖方）','seller']])('pre
  const card:any={id:'platform.document.contract-comparator',displayName:'合同智能比对',inputs:{myPosition:'string'},outputs:{},_rawInputSchema:{properties:{myPosition:{type:'string'}},required:[]}};
  const result=await binder.bindParameters(`请比对两份合同，我方为${role}。`,[{ref:'n1',capabilityKey:card.id,dependsOn:[]}],new Map([[card.id,card]]));
  fs.mkdirSync(evidenceDir,{recursive:true});fs.writeFileSync(path.join(evidenceDir,expected+'.json'),JSON.stringify({isolated:true,role,expected,result,recognizerCalls:recognizer.recognizeParams.mock.calls.length},null,2));
- expect(result.planInputs.n1.myPosition).toBe(expected);
+ expect(result.planInputs.n1?.myPosition).toBe(expected);
 });

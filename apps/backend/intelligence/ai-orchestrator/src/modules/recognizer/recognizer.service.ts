@@ -46,6 +46,7 @@ interface ParamSchemaProperty {
   semanticRole?: string;
   extractionHints?: string[];
   displayName?: string;
+  items?: Record<string, unknown>;
 }
 
 /**

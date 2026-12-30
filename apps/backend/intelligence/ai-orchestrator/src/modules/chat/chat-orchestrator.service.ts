@@ -758,8 +758,8 @@ export class ChatOrchestratorService {
         await this.planningDecisionShadowService?.record(body.message, {
           authToken,
           user,
-          routeClass: 'conversational_chat',
-          routeSource: 'conversational',
+          routeClass: 'exploratory_agent',
+          routeSource: 'exploratory',
           confidence: 1,
           reasonCodes: ['conversational_inquiry_intent'],
         });

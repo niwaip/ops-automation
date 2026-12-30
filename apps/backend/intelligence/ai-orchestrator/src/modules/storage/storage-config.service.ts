@@ -25,7 +25,7 @@ export class StorageConfigService implements OnModuleInit {
       '/workspace/data/storage/uploads',
       path.join(process.cwd(), 'data/storage/uploads'),
     ].filter(Boolean) as string[];
-    return candidateUploadDirs.find((d) => fs.existsSync(d)) || candidateUploadDirs[0];
+    return candidateUploadDirs.find((d) => fs.existsSync(d)) || candidateUploadDirs[0] || path.join(process.cwd(), 'data/storage/uploads');
   }
 
   private currentConfig: StorageConfigDTO = {
